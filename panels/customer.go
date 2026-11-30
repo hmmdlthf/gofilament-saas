@@ -1,0 +1,288 @@
+package panels
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/golaravel/gofilament-saas/saas"
+	"github.com/golaravel/gofilament/pkg/filament"
+	"github.com/golaravel/gofilament/pkg/infolists"
+	"github.com/golaravel/gofilament/pkg/tables"
+	"github.com/golaravel/golaravel/pkg/payment"
+)
+
+// CustomerOptions configure the customer billing screens.
+type CustomerOptions struct {
+	// TenantOf is the tenant the request bills; default the panel's tenant
+	// (ctx.Tenant()).
+	TenantOf func(ctx *filament.Context) string
+	// NewCustomer fills in a tenant's billing details the first time it
+	// picks a plan; default the tenant's name and the user's email.
+	NewCustomer func(ctx *filament.Context) saas.Customer
+	// NavigationGroup of the screens; default "Billing".
+	NavigationGroup string
+}
+
+// CustomerResources are the tenant's billing screens.
+type CustomerResources struct {
+	Subscription *filament.BaseResource[*SubscriptionRow]
+	Plans        *filament.BaseResource[*PlanChoiceRow]
+	Invoices     *filament.BaseResource[*InvoiceRow]
+}
+
+// Customer adds the billing screens to the tenants' own panel: their
+// subscription (change plan, cancel, keep, pay, card), the plans they can
+// choose, and their invoices.
+func Customer(p *filament.Panel, b *saas.Billing, opts ...CustomerOptions) CustomerResources {
+	var o CustomerOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	if o.TenantOf == nil {
+		o.TenantOf = func(ctx *filament.Context) string { return ctx.Tenant() }
+	}
+	if o.NewCustomer == nil {
+		o.NewCustomer = func(ctx *filament.Context) saas.Customer {
+			c := saas.Customer{}
+			if t := ctx.TenantRecord(); t != nil {
+				c.Name = t.GetTenantName()
+			}
+			if u := ctx.User(); u != nil {
+				if e, ok := u.(interface{ GetEmail() string }); ok {
+					c.Email = e.GetEmail()
+				}
+			}
+			return c
+		}
+	}
+	group := payment.Pick(o.NavigationGroup, "Billing")
+	r := CustomerResources{Subscription: mySubscription(b, o, group), Plans: planChoices(b, o, group),
+		Invoices: InvoicesResource(b, o.TenantOf).NavigationGroup(group)}
+	p.Resource(r.Subscription).Resource(r.Plans).Resource(r.Invoices)
+	return r
+}
+
+func mySubscription(b *saas.Billing, o CustomerOptions, group string) *filament.BaseResource[*SubscriptionRow] {
+	res := filament.NewResource[*SubscriptionRow]("billing").
+		ModelName("Subscription").PluralModelName("Subscription").
+		NavigationGroup(group).NavigationIcon("heroicon-credit-card").NavigationSort(1).
+		RecordID(func(s *SubscriptionRow) string { return s.ID }).
+		CanCreate(func(*filament.Context) bool { return false }).
+		CanEdit(func(*filament.Context, *SubscriptionRow) bool { return false }).
+		CanDelete(func(*filament.Context, *SubscriptionRow) bool { return false }).
+		CanDeleteAny(func(*filament.Context) bool { return false })
+	res.Table(func(t *tables.Table[*SubscriptionRow]) *tables.Table[*SubscriptionRow] {
+		acts := append([]*tables.TableAction[*SubscriptionRow]{tables.ViewAction[*SubscriptionRow]()}, subscriptionActions(b, true)...)
+		acts = append(acts, tables.Action[*SubscriptionRow]("card").Label("Card").Icon("heroicon-credit-card").
+			Visible(func(s *SubscriptionRow) bool { return s.CardLink != "" }).
+			URL(func(s *SubscriptionRow) string { return s.CardLink }))
+		return t.Columns(
+			tables.TextColumn[*SubscriptionRow]("plan_name").Label("Plan").Weight("bold"),
+			tables.TextColumn[*SubscriptionRow]("price_text").Label("Price"),
+			tables.BadgeColumn[*SubscriptionRow]("status").Label("Status").Colors(statusColors).Labels(statusLabels),
+			tables.TextColumn[*SubscriptionRow]("renews").Label("Next"),
+			tables.TextColumn[*SubscriptionRow]("pending_text").Label("Scheduled change"),
+		).Actions(acts...)
+	})
+	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
+		return i.Schema(infolists.Section("Your subscription").Columns(3).Schema(
+			infolists.TextEntry("plan_name").Label("Plan").Weight("bold"),
+			infolists.BadgeEntry("status").Colors(statusColors),
+			infolists.TextEntry("price_text").Label("Price"),
+			infolists.TextEntry("period_text").Label("Current period"),
+			infolists.TextEntry("renews").Label("Next"),
+			infolists.TextEntry("pending_text").Label("Scheduled change"),
+			infolists.TextEntry("card_text").Label("Card"),
+			infolists.TextEntry("last_failure").Label("Payment problem"),
+		))
+	})
+	res.OnList(func(ctx *filament.Context, _, _, _ string, page, perPage int, _ map[string]string) ([]*SubscriptionRow, int, error) {
+		tenant := o.TenantOf(ctx)
+		if tenant == "" {
+			return nil, 0, nil
+		}
+		list, _, err := b.Subscriptions(ctx.GoContext(), saas.SubscriptionQuery{TenantID: tenant})
+		if err != nil {
+			return nil, 0, err
+		}
+		// what matters now: live or incomplete subscriptions, then the latest
+		// ended one
+		var keep []*saas.Subscription
+		for _, s := range list {
+			if s.Status.Live() || s.Status == saas.Incomplete {
+				keep = append(keep, s)
+			}
+		}
+		if len(keep) == 0 && len(list) > 0 {
+			keep = list[:1]
+		}
+		rows := customerSubRows(ctx.GoContext(), b, keep)
+		return pageOf(rows, page, perPage), len(rows), nil
+	})
+	res.OnFind(func(ctx *filament.Context, id string) (*SubscriptionRow, error) {
+		s, err := b.Subscription(ctx.GoContext(), id)
+		if err != nil || s.TenantID == "" || s.TenantID != o.TenantOf(ctx) {
+			return nil, fmt.Errorf("record not found")
+		}
+		return customerSubRows(ctx.GoContext(), b, []*saas.Subscription{s})[0], nil
+	})
+	res.NavigationBadge(func(ctx *filament.Context) string {
+		if s, err := b.LiveSubscription(ctx.GoContext(), o.TenantOf(ctx)); err == nil && s.Status == saas.PastDue {
+			return "!" // payment problem
+		}
+		return ""
+	})
+	return res
+}
+
+func customerSubRows(ctx context.Context, b *saas.Billing, list []*saas.Subscription) []*SubscriptionRow {
+	rows := subscriptionRows(ctx, b, list)
+	for _, r := range rows {
+		if r.Collection != saas.CollectCard || !(r.Status.Live() || r.Status == saas.Incomplete) {
+			continue
+		}
+		r.CardLink = b.CardLink(r.CustomerID)
+		r.CardText = "No card yet"
+		if c, err := b.Customer(ctx, r.CustomerID); err == nil && c.PaymentMethodID != "" {
+			if pm, err := b.Payments().PaymentMethod(saas.PaymentContext(ctx), c.PaymentMethodID); err == nil {
+				r.CardText = pm.Display()
+			}
+		}
+	}
+	return rows
+}
+
+// PlanChoiceRow is a public plan price a tenant can pick.
+type PlanChoiceRow struct {
+	ID          string `json:"id"`
+	PlanName    string `json:"plan_name"`
+	Description string `json:"description"`
+	PriceText   string `json:"price_text"`
+	Trial       string `json:"trial"`
+	FeatureList string `json:"feature_list"`
+	Current     string `json:"current"`
+	planID      string
+}
+
+func planChoices(b *saas.Billing, o CustomerOptions, group string) *filament.BaseResource[*PlanChoiceRow] {
+	res := filament.NewResource[*PlanChoiceRow]("billing-plans").
+		ModelName("Plan").PluralModelName("Plans").
+		NavigationGroup(group).NavigationIcon("heroicon-sparkles").NavigationSort(2).
+		RecordID(func(p *PlanChoiceRow) string { return p.ID }).
+		CanCreate(func(*filament.Context) bool { return false }).
+		CanEdit(func(*filament.Context, *PlanChoiceRow) bool { return false }).
+		CanDelete(func(*filament.Context, *PlanChoiceRow) bool { return false }).
+		CanDeleteAny(func(*filament.Context) bool { return false })
+	res.Table(func(t *tables.Table[*PlanChoiceRow]) *tables.Table[*PlanChoiceRow] {
+		return t.Columns(
+			tables.TextColumn[*PlanChoiceRow]("plan_name").Label("Plan").Weight("bold"),
+			tables.TextColumn[*PlanChoiceRow]("price_text").Label("Price"),
+			tables.TextColumn[*PlanChoiceRow]("trial").Label("Trial"),
+			tables.TextColumn[*PlanChoiceRow]("description").Label("What you get"),
+			tables.BadgeColumn[*PlanChoiceRow]("current").Label("").Colors(map[string]string{"Your plan": "success"}),
+		).Actions(
+			tables.ViewAction[*PlanChoiceRow](),
+			tables.Action[*PlanChoiceRow]("choose").Label("Choose").Icon("heroicon-check").Color("primary").
+				Visible(func(p *PlanChoiceRow) bool { return p.Current == "" }).
+				RequiresConfirmation().
+				ModalDescription("Switch to this plan. Upgrades start now (you pay the difference for the rest of the period); downgrades start at your next renewal.").
+				Handle(func(ctx context.Context, p *PlanChoiceRow, _ map[string]any) error {
+					fc := filament.FromContext(ctx)
+					if fc == nil {
+						return errors.New("sign in again")
+					}
+					return plainErr(choose(ctx, b, o, fc, p.ID))
+				}).SuccessMessage("Done. Your subscription screen shows what's next."),
+		)
+	})
+	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
+		return i.Schema(infolists.Section("Plan").Columns(2).Schema(
+			infolists.TextEntry("plan_name").Label("Plan").Weight("bold"),
+			infolists.TextEntry("price_text").Label("Price"),
+			infolists.TextEntry("trial").Label("Trial"),
+			infolists.TextEntry("description").Label("What you get"),
+			infolists.TextEntry("feature_list").Label("Includes"),
+		))
+	})
+	list := func(ctx *filament.Context) []*PlanChoiceRow {
+		gctx := ctx.GoContext()
+		current := ""
+		if s, err := b.LiveSubscription(gctx, o.TenantOf(ctx)); err == nil {
+			current = s.PriceID
+		}
+		plans, _ := b.Plans(gctx)
+		var rows []*PlanChoiceRow
+		for _, pl := range plans {
+			if !pl.Public || pl.Archived {
+				continue
+			}
+			prices, _ := b.Prices(gctx, pl.ID)
+			for _, pr := range prices {
+				if pr.Archived {
+					continue
+				}
+				row := &PlanChoiceRow{ID: pr.ID, PlanName: pl.Name, Description: pl.Description, PriceText: pr.Label(),
+					FeatureList: planRow(gctx, b, pl).FeatureList, planID: pl.ID}
+				if pl.TrialDays > 0 && pr.Collection != saas.CollectGateway {
+					row.Trial = fmt.Sprintf("%d days free", pl.TrialDays)
+				}
+				if pr.ID == current {
+					row.Current = "Your plan"
+				}
+				rows = append(rows, row)
+			}
+		}
+		return rows
+	}
+	res.OnList(func(ctx *filament.Context, _, _, _ string, page, perPage int, _ map[string]string) ([]*PlanChoiceRow, int, error) {
+		rows := list(ctx)
+		return pageOf(rows, page, perPage), len(rows), nil
+	})
+	res.OnFind(func(ctx *filament.Context, id string) (*PlanChoiceRow, error) {
+		for _, r := range list(ctx) {
+			if r.ID == id {
+				return r, nil
+			}
+		}
+		return nil, fmt.Errorf("record not found")
+	})
+	return res
+}
+
+// choose subscribes the tenant to a public price, or moves its
+// subscription to it.
+func choose(ctx context.Context, b *saas.Billing, o CustomerOptions, fc *filament.Context, priceID string) error {
+	tenant := o.TenantOf(fc)
+	if tenant == "" {
+		return errors.New("choose a workspace first")
+	}
+	pr, err := b.Price(ctx, priceID)
+	if err != nil {
+		return err
+	}
+	pl, err := b.Plan(ctx, pr.PlanID)
+	if err != nil || !pl.Public || pl.Archived || pr.Archived {
+		return errors.New("this plan can't be chosen")
+	}
+	if s, err := b.LiveSubscription(ctx, tenant); err == nil {
+		_, err = b.ChangePlan(ctx, s.ID, saas.ChangeRequest{PriceID: priceID})
+		return err
+	}
+	details := o.NewCustomer(fc)
+	details.TenantID = tenant
+	c, err := b.EnsureCustomer(ctx, details)
+	if err != nil {
+		return err
+	}
+	// an unfinished sign-up is replaced by the new choice
+	if open, _, _ := b.Subscriptions(ctx, saas.SubscriptionQuery{CustomerID: c.ID, Status: saas.Incomplete}); len(open) > 0 {
+		for _, s := range open {
+			if _, err := b.Cancel(ctx, s.ID, false, "Chose another plan"); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = b.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: priceID})
+	return err
+}

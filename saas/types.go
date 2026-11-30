@@ -1,0 +1,252 @@
+// Package saas is the billing core of a SaaS built on GoFilament: plans and
+// prices that set each tenant's features, one billing customer per tenant,
+// subscriptions with trials, proration and scheduled changes, a billing run
+// with dunning, and invoices.
+//
+// It builds on golaravel: pkg/payment collects the money (a saved card the
+// module charges each period, or a subscription the gateway runs),
+// pkg/invoice issues the invoices, and pkg/features applies each plan's
+// features through its plan layer.
+//
+//	b, _ := saas.New(saas.Options{Store: store, Payments: payments, Invoices: invoices, IssuerID: iss.ID})
+//	features.New(features.Options{DB: db, Plans: b.FeaturePlans()})
+//	sub, err := b.Subscribe(ctx, customer.ID, saas.SubscribeRequest{PriceID: proMonthly.ID})
+//	// a scheduler calls b.RunDue(ctx) every few minutes
+package saas
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	// ErrNotFound is returned for a plan, price, customer or subscription
+	// that does not exist.
+	ErrNotFound = errors.New("saas: not found")
+	// ErrInvalid is returned for malformed input.
+	ErrInvalid = errors.New("saas: invalid")
+	// ErrConflict is returned by stores when a record changed since it was
+	// read. Billing methods retry.
+	ErrConflict = errors.New("saas: changed concurrently")
+	// ErrStatus is returned when the subscription's status doesn't allow
+	// the change.
+	ErrStatus = errors.New("saas: not allowed in this status")
+	// ErrNoPaymentMethod is returned when a card-billed subscription has no
+	// saved card to charge.
+	ErrNoPaymentMethod = errors.New("saas: the customer has no saved card")
+	// ErrDuplicate is returned by stores for a key that exists.
+	ErrDuplicate = errors.New("saas: already exists")
+)
+
+// Interval is how often a price bills.
+type Interval string
+
+const (
+	Monthly Interval = "month"
+	Yearly  Interval = "year"
+)
+
+// Collection is how a subscription is paid.
+type Collection string
+
+const (
+	// CollectCard: the customer saves a card; the billing run invoices and
+	// charges it every period. Plan changes are prorated.
+	CollectCard Collection = "card"
+	// CollectGateway: the gateway runs the subscription (Stripe Billing,
+	// PayPal, PayHere Recurring); each renewal becomes a paid invoice. Plan
+	// changes take effect at the next renewal.
+	CollectGateway Collection = "gateway"
+	// CollectInvoice: invoices are sent and paid by any means (bank
+	// transfer, a pay link); nothing is charged automatically.
+	CollectInvoice Collection = "invoice"
+)
+
+// Plan is what is sold: "starter", "pro". Its features are applied to the
+// tenants subscribed to it through golaravel's features plan layer.
+type Plan struct {
+	ID          string `json:"id"`
+	Key         string `json:"key"` // unique, used as the features plan key
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Features are feature key → value, checked against the features
+	// manager when saved.
+	Features map[string]any `json:"features,omitempty"`
+	// Public plans are offered to customers; others are assigned by staff.
+	Public bool `json:"public"`
+	// Archived plans can't be chosen any more; existing subscribers keep
+	// them.
+	Archived  bool      `json:"archived"`
+	TrialDays int       `json:"trial_days,omitempty"`
+	Sort      int       `json:"sort"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Version   int       `json:"version"`
+}
+
+// Price is what a plan costs in one currency and interval.
+type Price struct {
+	ID            string     `json:"id"`
+	PlanID        string     `json:"plan_id"`
+	Currency      string     `json:"currency"`
+	Amount        int64      `json:"amount"` // per unit and period, minor units
+	Interval      Interval   `json:"interval"`
+	IntervalCount int        `json:"interval_count"`
+	Collection    Collection `json:"collection"`
+	// GatewayID is the gateway that collects it (a card gateway for
+	// CollectCard, the subscription gateway for CollectGateway). Empty uses
+	// Options.GatewayID.
+	GatewayID string `json:"gateway_id,omitempty"`
+	// PerSeat prices multiply by the subscription's quantity.
+	PerSeat   bool      `json:"per_seat,omitempty"`
+	Archived  bool      `json:"archived"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Version   int       `json:"version"`
+}
+
+// Label is "USD 29.00 / month".
+func (p *Price) Label() string {
+	every := string(p.Interval)
+	if p.IntervalCount > 1 {
+		every = itoa(p.IntervalCount) + " " + every + "s"
+	}
+	s := money(p.Amount, p.Currency) + " / " + every
+	if p.PerSeat {
+		s += " per seat"
+	}
+	return s
+}
+
+// Customer is the billing side of one tenant.
+type Customer struct {
+	ID string `json:"id"`
+	// TenantID is the gofilament tenant the customer pays for. Unique.
+	TenantID string `json:"tenant_id"`
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Country  string `json:"country,omitempty"`
+	Address  string `json:"address,omitempty"`
+	TaxID    string `json:"tax_id,omitempty"`
+	Currency string `json:"currency,omitempty"`
+	// PaymentMethodID is the saved card card-billed subscriptions charge.
+	PaymentMethodID string `json:"payment_method_id,omitempty"`
+	// Credit is money owed to the customer per currency (from downgrades),
+	// taken off the next invoices.
+	Credit    map[string]int64  `json:"credit,omitempty"`
+	Meta      map[string]string `json:"meta,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+	Version   int               `json:"version"`
+}
+
+// Status is where a subscription stands.
+type Status string
+
+const (
+	// Incomplete: waiting for the first payment (a gateway checkout, or a
+	// card that has to be saved first).
+	Incomplete Status = "incomplete"
+	// Trialing: in the free trial.
+	Trialing Status = "trialing"
+	// Active: paid up.
+	Active Status = "active"
+	// PastDue: a renewal failed; retries are scheduled (dunning). The
+	// tenant keeps its features during the grace period.
+	PastDue Status = "past_due"
+	// Canceled: ended early, or after dunning gave up.
+	Canceled Status = "canceled"
+	// Ended: ran to the end after a cancel at period end.
+	Ended Status = "ended"
+)
+
+// Live reports whether the subscription gives the tenant its plan.
+func (s Status) Live() bool { return s == Trialing || s == Active || s == PastDue }
+
+// Subscription is a customer's subscription to a plan's price.
+type Subscription struct {
+	ID         string     `json:"id"`
+	CustomerID string     `json:"customer_id"`
+	TenantID   string     `json:"tenant_id"`
+	PlanID     string     `json:"plan_id"`
+	PriceID    string     `json:"price_id"`
+	Quantity   int        `json:"quantity"`
+	Status     Status     `json:"status"`
+	Collection Collection `json:"collection"`
+	Currency   string     `json:"currency"`
+
+	CurrentPeriodStart time.Time `json:"current_period_start"`
+	CurrentPeriodEnd   time.Time `json:"current_period_end"`
+	TrialEnd           time.Time `json:"trial_end,omitzero"`
+
+	// CancelAtPeriodEnd ends the subscription when the period ends.
+	CancelAtPeriodEnd bool      `json:"cancel_at_period_end,omitempty"`
+	CanceledAt        time.Time `json:"canceled_at,omitzero"`
+	EndedAt           time.Time `json:"ended_at,omitzero"`
+	CancelReason      string    `json:"cancel_reason,omitempty"`
+
+	// PendingPriceID and PendingQuantity take effect at the next renewal
+	// (a downgrade, or any change of a gateway-run subscription).
+	PendingPriceID  string `json:"pending_price_id,omitempty"`
+	PendingQuantity int    `json:"pending_quantity,omitempty"`
+
+	// LatestInvoiceID is the invoice of the current period.
+	LatestInvoiceID string `json:"latest_invoice_id,omitempty"`
+	// PaymentSubscriptionID is the pkg/payment subscription of a
+	// gateway-run subscription.
+	PaymentSubscriptionID string `json:"payment_subscription_id,omitempty"`
+	// PendingPaymentSubID is the replacement gateway subscription of a plan
+	// change, until its checkout is finished.
+	PendingPaymentSubID string `json:"pending_payment_sub_id,omitempty"`
+	// CheckoutURL is where the customer finishes a gateway checkout while
+	// the subscription is incomplete.
+	CheckoutURL string `json:"checkout_url,omitempty"`
+
+	// Dunning
+	FailedAttempts int       `json:"failed_attempts,omitempty"`
+	NextRetryAt    time.Time `json:"next_retry_at,omitzero"`
+	LastFailure    string    `json:"last_failure,omitempty"`
+
+	Meta      map[string]string `json:"meta,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+	Version   int               `json:"version"`
+}
+
+// Event is the payload of billing events.
+type Event struct {
+	Subscription *Subscription
+	From         Status
+	// InvoiceID is set for invoice events.
+	InvoiceID string
+	Reason    string
+}
+
+// Events fired on Options.Events. Every status change fires
+// EventSubscriptionUpdated and "saas.subscription." + the new status.
+const (
+	EventSubscriptionUpdated = "saas.subscription.updated"
+	EventSubscriptionRenewed = "saas.subscription.renewed"
+	EventPlanChanged         = "saas.subscription.plan_changed"
+	EventPaymentFailed       = "saas.subscription.payment_failed"
+	EventTrialEnding         = "saas.subscription.trial_ending"
+)
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	if neg {
+		b = append([]byte{'-'}, b...)
+	}
+	return string(b)
+}

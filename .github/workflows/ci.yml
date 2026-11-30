@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # golaravel and gofilament are fetched from github.com/hmmdlthf (see go.mod's replace directives)
+  GOPRIVATE: github.com/hmmdlthf/*
+
+jobs:
+  go:
+    name: Go tests (SQLite, MySQL, Postgres)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: pw
+          MYSQL_DATABASE: saas
+        ports: ["3306:3306"]
+        options: --health-cmd="mysqladmin ping -ppw" --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: saas
+        ports: ["5432:5432"]
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      SAAS_TEST_MYSQL_DSN: root:pw@tcp(127.0.0.1:3306)/saas
+      SAAS_TEST_POSTGRES_DSN: postgres://postgres:pw@127.0.0.1:5432/saas?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go mod download
+      - run: go vet ./...
+      - run: test -z "$(gofmt -l .)"
+      - run: go test -race -count=1 ./...
