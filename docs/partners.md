@@ -4,9 +4,12 @@ Partner programs on top of the billing core: **distributors**, **resellers** and
 
 - **the lifecycle every partner goes through:** applications, review, onboarding, agreements and tiers;
 - **the agent program:** referral links, attribution, commissions with a hold period and clawback, manual payouts and statements;
-- **resellers where the platform bills** (`platform_bills`): customer invitations and consent, customers the reseller creates, ordering for customers, and margin by tier.
-
-Resellers who bill their own customers (`partner_bills`) and distributors can apply, be approved, sign agreements and move between tiers. What they sell comes in the next phase.
+- **resellers where the platform bills** (`platform_bills`): customer invitations and consent, customers the reseller creates, ordering for customers, and margin by tier;
+- **resellers who bill their own customers** (`partner_bills`) **and distributors:**
+  - price lists and partner cost;
+  - monthly consolidated statements, credit limits, and suspension when a statement is overdue;
+  - moving customers to direct billing;
+  - the reseller's own prices, invoices and payment gateway.
 
 Money is recorded in golaravel's double-entry ledger (`pkg/ledger`). Commissions come from paid `saas` invoices.
 
@@ -31,6 +34,8 @@ m, _ := partners.New(partners.Options{
 	ProvisionCustomer: func(ctx context.Context, p *partners.Partner, c partners.NewCustomer) (string, error) { return createTenant(ctx, c) },
 	// the link in a reseller's invitation: the customer's "Your partner" page
 	CustomerURL: func(i *partners.CustomerInvite) string { return base + "/app/billing-partner" },
+	// signs the pay links of partner-billed resellers' invoices to their customers
+	LinkKey: []byte(appKey),
 	// optional: keep a copy (a PDF) of every accepted agreement
 	Archive: func(ctx context.Context, a *partners.Acceptance) (string, error) { return savePDF(ctx, a) },
 })
@@ -41,6 +46,7 @@ panels.PartnersAdmin(central, m)   // super admin screens
 panels.Agent(agentPanel, m)        // an agent org's own panel (a tenant panel)
 panels.Reseller(resellerPanel, m)  // a reseller org's own panel
 panels.CustomerPartner(appPanel, m) // "Your partner" in the customers' panel: accept or decline resellers
+panels.Distributor(distPanel, m)   // a distributor org's own panel
 
 // every few minutes, next to billing.RunDue:
 m.RunDue(ctx) // approves commissions whose hold ended, runs the tier review when due
@@ -68,6 +74,9 @@ Mail is sent from events, the same way as the rest of the app. The module fires 
 | `partners.payout.recorded` | staff recorded a payout |
 | `partners.customer.invited` / `.accepted` / `.declined` | a reseller invited a customer (`Event.Link` is the customer's page), and the answer |
 | `partners.order` | a reseller ordered, changed, canceled or resumed a customer's subscription (`Event.Reason` says which) |
+| `partners.statement.issued` / `.paid` | a partner's monthly statement was issued (`Event.Link` is the pay link of a platform statement), or paid |
+| `partners.customer.invoiced` | a partner-billed reseller invoiced its customer (`Event.Link` is the customer's pay link) |
+| `partners.customers.at_risk` | a partner suspended for an overdue statement is still suspended after the customer grace period: move its customers (`MoveToDirect`) |
 
 ---
 
@@ -203,9 +212,9 @@ When every required step is done, the partner becomes `active`. Only active part
 
 The platform bills the customer at list price. The reseller manages the customer and earns its tier's discount as margin. Microsoft CSP and similar programs work the same way.
 
-- **Billing mode.** Staff choose it when approving, or on the partner's edit form:
+  - `platform_bills` (the default): the platform bills the customer;
   - `platform_bills` is the default and is available now;
-  - `partner_bills` comes in the next phase, and is refused for customer actions until then.
+  - `partner_bills`: the reseller buys and bills its customers itself (section 8).
 - **Tiers** set the reseller's **discount**, which is its margin. The agreement can quote it with `{{tier.discount}}`.
 
 ### Getting customers
@@ -236,7 +245,71 @@ Invoices go to the customer from the platform, at list price. *Pay link* gives t
   - the same ledger accounts, payouts and statements.
 - **Tier reviews.** Margin records count as the reseller's revenue at tier reviews, so its discount grows with its sales.
 
-## 8. Screens
+## 8. Resellers who bill (`partner_bills`) and distributors
+
+In this mode the partner buys from its seller and bills its own customers. Microsoft CSP (indirect) and 3CX work the same way. The seller is:
+
+- the platform, for a reseller with no distributor and for a distributor;
+- the distributor, for a reseller it brought in (`Partner.ParentID`).
+
+### Partner-billed subscriptions
+
+- **Who pays.** A partner-billed reseller's orders create billing subscriptions with `BilledTo` set to the reseller. The platform never invoices the customer, but the customer gets its plan's features as usual.
+- **Billing events.** Billing fires `saas.subscription.period_started` for every paid period: on ordering, at the end of a trial, and at each renewal. Plan changes fire `saas.subscription.plan_changed`, with what the plan moved from and the old period.
+- **Accepting an invitation.** When a customer accepts a partner-billed reseller's invitation, its existing subscription is billed to the reseller from the next renewal.
+
+### Cost and price lists
+
+- **Cost** (`Cost`) is what a partner pays per unit and period. It comes from the most specific matching price list owned by its seller:
+  1. a list for the partner;
+  2. a list for its tier;
+  3. a list for everyone;
+  4. otherwise, the list price less its tier's discount.
+- **Who writes the lists.** Staff write the platform's lists (*Price lists*). A distributor writes the lists it sells to its resellers at, in its own panel.
+
+### Charges and statements
+
+- **Charges.**
+  - Each period becomes a `Charge` at cost for the reseller.
+  - When the reseller belongs to a distributor, the distributor also gets a charge at its own cost from the platform.
+  - A plan change mid-period credits what's left of the old price and charges the rest at the new one. A change of interval credits the rest and starts a new full period.
+- **Statements.** In the first `RunDue` of each month, last month's charges go onto one statement per seller, buyer and currency. Each statement is a consolidated invoice with a line per subscription:
+  - the platform's issuer issues it to a partner;
+  - the distributor's own issuer (in its tenant scope) issues it to the distributor's resellers.
+
+  A total of zero or less is carried to the next month.
+- **Due dates and payment.**
+  - A statement is due after the buyer's tier payment terms. The statement record keeps this due date; the invoice shows the issuer's terms.
+  - Platform statements can be paid through billing's pay link (`StatementPayLink`).
+  - A distributor records its resellers' payments in its panel. Staff can record any payment (*Partner statements → Record payment*).
+
+### Credit and overdue
+
+- **Credit limits.** A credit limit per currency, set on the partner or on its tier, caps what it may owe: open statements plus unbilled charges.
+  - An order or plan change that would go past the limit is refused with `ErrCreditLimit`.
+  - A distributor's own limit is checked too.
+  - No limit set means no limit.
+- **Overdue statements.** A statement unpaid *partner grace days* (default 7) after its due date suspends the partner, so it can't take new orders.
+- **Customers at risk.** Its customers keep service. After *customer grace days* (default 14), `partners.customers.at_risk` fires.
+- **Moving customers.** *Move customers to direct billing* (`MoveToDirect`) stops billing a reseller's customers to it: the platform invoices them from their next renewal, and the reseller stops being their partner.
+- **Paying up.** Paying the overdue statements lifts the suspension automatically.
+
+### The reseller's own invoices
+
+- **Invoicing.** For each period, and for each mid-period change that costs more, the reseller invoices its customer:
+  - at its own prices (*My prices*; the list price when not set);
+  - from its own invoice issuer, which is created with its company details;
+  - numbered in its own sequence.
+- **Payment.** `CustomerPayLink` is a signed link (`Options.LinkKey`). The customer pays through the reseller's own gateway (`Partner.GatewayID`, in the reseller's tenant scope), and the payment is recorded on the reseller's invoice.
+- **Tax.** No tax is added to the reseller's invoices yet.
+
+### Distributors
+
+- **Inviting resellers.** A distributor invites resellers from its panel (`InviteReseller`). They apply through the link and staff approve them.
+- **Buying from the distributor.** These resellers are partner-billed, buy from the distributor, and are listed under *Resellers*.
+- **Onboarding.** Distributors, and resellers who pay, have *billing setup* in their checklist instead of a payout account.
+
+## 9. Screens
 
 **Super admin** (`panels.PartnersAdmin`), group *Partners*:
 
@@ -251,7 +324,17 @@ Invoices go to the customer from the platform, at list price. *Pay link* gives t
 | Commission programs | rules, window, hold, payout threshold (agents only) |
 | Commissions | filter by status; approve, void, claw back |
 | Partner payouts | every manual payout |
-| Program settings | join mode and pause per kind, reapply days, tier review, downgrade after, extra application fields, onboarding steps |
+| Program settings | join mode and pause per kind, reapply days, tier review, downgrade after, reseller hold and grace days, extra application fields, onboarding steps |
+| Price lists | the platform's partner costs, for everyone, a tier or a partner (with resellers or distributors) |
+| Partner statements | every statement, with its lines; record a payment; pay link (with resellers or distributors) |
+
+The Partners screen also edits a partner's:
+
+- billing mode;
+- distributor;
+- credit limit.
+
+It also has *Move customers to direct billing*.
 
 A dashboard widget shows:
 
@@ -266,7 +349,14 @@ A dashboard widget shows:
 |---|---|
 | Customers | its customers with full billing details, plan, status and renewal. Actions: create a customer, order, change plan, cancel, keep, pay link. |
 | Invitations | invite an existing customer by email; see the answers; withdraw |
-| Earnings | its margin per invoice |
+| Earnings | its margin per invoice (platform-billed resellers) |
+| My prices | list price, its cost and its own price per plan; edit its price (partner-billed) |
+| Bills | its statements, with a pay link for the platform's (partner-billed) |
+| Customer invoices | the invoices it issued its customers, with pay links (partner-billed) |
+
+Partner-billed resellers also choose the gateway their customers pay through, in *My program*. Platform-billed resellers don't see the partner-billed screens, and partner-billed ones don't see Earnings, Payouts or Statement.
+
+**A distributor's own panel** (`panels.Distributor`): program and agreements, *Resellers* (invite one), *Price lists* (what its resellers pay), *Statements* (from the platform), and *Reseller statements* (what it issued; record payments).
 
 **The customer's panel** (`panels.CustomerPartner`): *Your partner* shows the reseller looking after it and any invitations, with Accept and Decline.
 
@@ -284,11 +374,11 @@ Widgets: what they are owed, what's on hold, customers and tier, and progress to
 
 ---
 
-## 9. Storage
+## 10. Storage
 
 `partners.Store` keeps every record as a JSON document with a few indexed lookup columns, in one table (`partner_docs`, with an optional prefix) on SQLite, MySQL or Postgres (`NewSQLStore`). `NewMemoryStore` is for tests. Updates are optimistic (a version per record), and every manager method retries on conflicts.
 
-## 10. Not in this release
+## 11. Not in this release
 
 Each of these is either for the app to do or comes in a later phase:
 
@@ -296,8 +386,8 @@ Each of these is either for the app to do or comes in a later phase:
 - **PDF copies** of agreements and statements: use `Options.Archive` and `Statement`.
 - **Document uploads** on the application form.
 - **EU VAT number (VIES) validation.**
-- **Resellers who bill their own customers (`partner_bills`), consolidated partner invoices, credit limits, distributors:** phase 4.
-- **Prices a reseller may set within limits:** later.
+- **Tax on resellers' own invoices,** and card-on-file or prepaid billing for partners: statements are invoices paid by any means.
+- **Prices a platform-billed reseller may set within limits:** later.
 - **Partner transfers and delegated access:** phase 5.
 - **Automated payouts:** phase 6.
 - **White-label:** phase 7.

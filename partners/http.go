@@ -16,10 +16,12 @@ import (
 //	GET  /r/:code                    referral link: sets the cookie, redirects to LandingURL
 //	GET  /partners/apply/:kind       the application form (?invite=TOKEN for invitations)
 //	POST /partners/apply/:kind       submits it (form or JSON)
+//	GET  /partners/pay               a reseller's customer pays its invoice (CustomerPayLink)
 func (m *Manager) Routes(r router.RouteRegistrar) {
 	r.GET("/r/:code", m.handleReferral)
 	r.GET(m.prefix+"/apply/:kind", m.handleApplyForm)
 	r.POST(m.prefix+"/apply/:kind", m.handleApply)
+	r.GET(m.prefix+"/pay", m.handleCustomerPay)
 }
 
 func (m *Manager) handleReferral(c *gcontext.Context) error {

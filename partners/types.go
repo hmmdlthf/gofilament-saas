@@ -57,6 +57,9 @@ var (
 	ErrSelfReferral = errors.New("partners: self-referral")
 	// ErrInsufficient is returned for a payout larger than the balance.
 	ErrInsufficient = errors.New("partners: balance too low")
+	// ErrCreditLimit is returned for an order that takes a partner over
+	// its credit limit.
+	ErrCreditLimit = errors.New("partners: over the credit limit")
 )
 
 // Kind is a kind of partner.
@@ -140,6 +143,25 @@ type Partner struct {
 	// BillingMode is how a reseller's customers are billed (default
 	// PlatformBills).
 	BillingMode BillingMode `json:"billing_mode,omitempty"`
+	// ParentID is the distributor a reseller buys from ("" buys from the
+	// platform).
+	ParentID string `json:"parent_id,omitempty"`
+	// CreditLimit per currency overrides the tier's: what a partner-billed
+	// partner may owe (open statements and unbilled charges) before new
+	// orders are refused. None set means no limit.
+	CreditLimit map[string]int64 `json:"credit_limit,omitempty"`
+	// Prices are what a partner-billed reseller charges its customers, per
+	// price id (per unit and period); unset prices sell at list price.
+	Prices map[string]int64 `json:"prices,omitempty"`
+	// GatewayID is the gateway the reseller's customers pay its invoices
+	// through (pkg/payment, in the reseller's tenant scope).
+	GatewayID string `json:"gateway_id,omitempty"`
+	// IssuerID is the partner's invoice issuer (for its own invoices).
+	IssuerID string `json:"issuer_id,omitempty"`
+	// SuspendedAt is when the partner was last suspended; AtRiskSent says
+	// EventCustomersAtRisk fired for that suspension.
+	SuspendedAt time.Time `json:"suspended_at,omitzero"`
+	AtRiskSent  bool      `json:"at_risk_sent,omitempty"`
 
 	ReviewNote   string    `json:"review_note,omitempty"`
 	RejectReason string    `json:"reject_reason,omitempty"`
@@ -286,6 +308,12 @@ type Settings struct {
 	// ResellerHoldDays is how long a reseller's margin is held before it is
 	// approved (the refund window); default 30.
 	ResellerHoldDays int `json:"reseller_hold_days,omitempty"`
+	// PartnerGraceDays is how long past its due date a partner statement
+	// may stay unpaid before the partner is suspended (default 7);
+	// CustomerGraceDays is how long its customers then keep service before
+	// EventCustomersAtRisk asks staff to move them (default 14).
+	PartnerGraceDays  int `json:"partner_grace_days,omitempty"`
+	CustomerGraceDays int `json:"customer_grace_days,omitempty"`
 	// FreeEmailDomains are not used for duplicate and self-referral checks
 	// by domain (gmail.com, ...). Default a short list of common ones.
 	FreeEmailDomains []string  `json:"free_email_domains,omitempty"`
@@ -320,6 +348,8 @@ type Invite struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	UsedAt    time.Time `json:"used_at,omitzero"`
 	PartnerID string    `json:"partner_id,omitempty"`
+	// ParentID is the distributor inviting a reseller of its own.
+	ParentID  string    `json:"parent_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	Version   int       `json:"version"`
 }
@@ -679,6 +709,83 @@ func (i *CustomerInvite) Open(now time.Time) bool {
 	return i.Status == InvitePending && now.Before(i.ExpiresAt)
 }
 
+// PriceList sets what partners pay for prices: owned by the platform ("")
+// or by a distributor (for its resellers), for one partner, one tier, or
+// everyone the owner sells to. Prices it doesn't list cost the list price
+// less the buyer's tier discount.
+type PriceList struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	OwnerID string `json:"owner_id,omitempty"`
+	// TierID or PartnerID narrow who it is for.
+	TierID    string `json:"tier_id,omitempty"`
+	PartnerID string `json:"partner_id,omitempty"`
+	// Items are the cost per price id (per unit and period, minor units,
+	// in the price's currency).
+	Items     map[string]int64 `json:"items"`
+	CreatedAt time.Time        `json:"created_at"`
+	UpdatedAt time.Time        `json:"updated_at"`
+	Version   int              `json:"version"`
+}
+
+// Charge is one line a partner owes for a partner-billed subscription: a
+// period at partner cost, or a prorated change. Charges are collected onto
+// the partner's monthly statement.
+type Charge struct {
+	ID string `json:"id"`
+	// SellerID is who bills it: "" the platform, or the distributor.
+	SellerID       string    `json:"seller_id,omitempty"`
+	BuyerID        string    `json:"buyer_id"`
+	TenantID       string    `json:"tenant_id"`
+	SubscriptionID string    `json:"subscription_id"`
+	PriceID        string    `json:"price_id"`
+	PlanID         string    `json:"plan_id"`
+	Description    string    `json:"description"`
+	Quantity       int       `json:"quantity"`
+	UnitCost       int64     `json:"unit_cost"`
+	Amount         int64     `json:"amount"` // negative for credits
+	Currency       string    `json:"currency"`
+	PeriodStart    time.Time `json:"period_start"`
+	PeriodEnd      time.Time `json:"period_end"`
+	// Kind is "period" or "proration".
+	Kind string `json:"kind"`
+	// Ref makes charges idempotent.
+	Ref         string    `json:"ref"`
+	StatementID string    `json:"statement_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	Version     int       `json:"version"`
+}
+
+// StatementStatus is where a partner statement stands.
+type StatementStatus string
+
+const (
+	StatementOpen StatementStatus = "open"
+	StatementPaid StatementStatus = "paid"
+	StatementVoid StatementStatus = "void"
+)
+
+// Statement is the consolidated invoice a partner gets for a month's
+// charges from its seller (the platform or its distributor).
+type Statement struct {
+	ID            string          `json:"id"`
+	SellerID      string          `json:"seller_id,omitempty"`
+	BuyerID       string          `json:"buyer_id"`
+	Month         string          `json:"month"` // "2026-01"
+	Currency      string          `json:"currency"`
+	InvoiceID     string          `json:"invoice_id"`
+	InvoiceNumber string          `json:"invoice_number"`
+	Total         int64           `json:"total"`
+	Lines         int             `json:"lines"`
+	Status        StatementStatus `json:"status"`
+	IssuedAt      time.Time       `json:"issued_at"`
+	// DueAt follows the buyer's payment terms (tier or Settings).
+	DueAt     time.Time `json:"due_at"`
+	PaidAt    time.Time `json:"paid_at,omitzero"`
+	CreatedAt time.Time `json:"created_at"`
+	Version   int       `json:"version"`
+}
+
 // Payout is money paid to a partner by hand (bank transfer, cheque). Its
 // amount comes off the partner's payable balance.
 type Payout struct {
@@ -709,6 +816,10 @@ type Event struct {
 	CustomerInvite *CustomerInvite
 	// Subscription is set on EventOrder.
 	Subscription *saas.Subscription
+	// Statement is set on the statement events.
+	Statement *Statement
+	// InvoiceID is set on EventCustomerInvoiced.
+	InvoiceID string
 	// Link is set on EventInvited: the invitation link to email.
 	Link string
 }
@@ -736,4 +847,15 @@ const (
 	// EventOrder fires when a reseller orders, changes or cancels a
 	// customer's subscription (Event.Reason says what).
 	EventOrder = "partners.order"
+	// EventStatementIssued fires when a partner's monthly statement is
+	// issued; EventStatementPaid when it is paid.
+	EventStatementIssued = "partners.statement.issued"
+	EventStatementPaid   = "partners.statement.paid"
+	// EventCustomersAtRisk fires when a partner suspended for an overdue
+	// statement is still suspended after Settings.CustomerGraceDays: staff
+	// should move its customers to direct billing (MoveToDirect).
+	EventCustomersAtRisk = "partners.customers.at_risk"
+	// EventCustomerInvoiced fires when a partner-billed reseller invoices
+	// its customer (Event.Link is the pay link).
+	EventCustomerInvoiced = "partners.customer.invoiced"
 )

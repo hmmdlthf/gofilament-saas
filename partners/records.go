@@ -21,6 +21,9 @@ const (
 	kindPayout      = "payout"
 	kindSettings    = "settings"
 	kindCustInvite  = "customer_invite"
+	kindPriceList   = "price_list"
+	kindCharge      = "charge"
+	kindStatement   = "statement"
 )
 
 // record is a type kept as a Doc.
@@ -109,6 +112,31 @@ func (i *CustomerInvite) ver() *int { return &i.Version }
 func (i *CustomerInvite) doc() Doc {
 	return Doc{Kind: kindCustInvite, ID: i.ID, K1: i.PartnerID, K2: string(i.Status), K3: i.TenantID, K4: strings.ToLower(i.Email),
 		Search: lower(i.Email, i.Name), CreatedAt: i.CreatedAt}
+}
+
+func (l *PriceList) ver() *int { return &l.Version }
+func (l *PriceList) doc() Doc {
+	return Doc{Kind: kindPriceList, ID: l.ID, K1: "owner:" + l.OwnerID, K2: l.TierID, K3: l.PartnerID, Search: lower(l.Name), CreatedAt: l.CreatedAt}
+}
+
+func (c *Charge) ver() *int { return &c.Version }
+func (c *Charge) doc() Doc {
+	st := "open"
+	if c.StatementID != "" {
+		st = "billed"
+	}
+	return Doc{Kind: kindCharge, ID: c.ID, K1: c.BuyerID, K2: st, K3: "seller:" + c.SellerID, K4: c.StatementID, Uniq: c.Ref,
+		Search: lower(c.Description, c.TenantID), CreatedAt: c.CreatedAt}
+}
+
+func (s *Statement) ver() *int { return &s.Version }
+func (s *Statement) doc() Doc {
+	d := Doc{Kind: kindStatement, ID: s.ID, K1: s.BuyerID, K2: string(s.Status), K3: "seller:" + s.SellerID, K4: s.InvoiceID,
+		Search: lower(s.InvoiceNumber, s.Month), CreatedAt: s.CreatedAt}
+	if s.Status == StatementOpen {
+		d.Due = s.DueAt
+	}
+	return d
 }
 
 func (s *Settings) ver() *int { return &s.Version }

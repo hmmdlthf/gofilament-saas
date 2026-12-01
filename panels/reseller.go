@@ -27,8 +27,12 @@ type ResellerResources struct {
 	Earnings    *filament.BaseResource[*CommissionRow]
 	Payouts     *filament.BaseResource[*PayoutRow]
 	Statement   *filament.BaseResource[*StatementRow]
-	Stats       *widgets.StatsOverviewWidget
-	Progress    *widgets.ProgressWidget
+	// Partner-billed resellers only (hidden from the others).
+	MyPrices         *filament.BaseResource[*MyPriceRow]
+	Bills            *filament.BaseResource[*StatementRowView]
+	CustomerInvoices *filament.BaseResource[*CustomerInvoiceRow]
+	Stats            *widgets.StatsOverviewWidget
+	Progress         *widgets.ProgressWidget
 }
 
 // Reseller adds a platform-bills reseller's screens to the partner org's
@@ -47,8 +51,22 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 	r := ResellerResources{Program: c.program, Agreements: c.agreements, Customers: resellerCustomers(m, o, group),
 		Invitations: customerInvitations(m, o, group), Earnings: c.commissions, Payouts: c.payouts, Statement: c.statement,
 		Stats: c.stats, Progress: c.progress}
+	r.MyPrices, r.CustomerInvoices = myPrices(m, o, group), myCustomerInvoices(m, o, group)
+	r.Bills = statementsResource(m, "partner-statements", "Bills", group, 7, func(ctx *filament.Context) (partners.StatementQuery, bool) {
+		pt, err := o.PartnerOf(ctx)
+		if err != nil {
+			return partners.StatementQuery{}, false
+		}
+		return partners.StatementQuery{BuyerID: pt.ID}, true
+	}, false)
+	r.Bills.CanViewAny(func(ctx *filament.Context) bool { return partnerBills(ctx, o) })
+	// what a platform-billed reseller earns
+	r.Earnings.CanViewAny(func(ctx *filament.Context) bool { return !partnerBills(ctx, o) })
+	r.Payouts.CanViewAny(func(ctx *filament.Context) bool { return !partnerBills(ctx, o) })
+	r.Statement.CanViewAny(func(ctx *filament.Context) bool { return !partnerBills(ctx, o) })
 	p.Resource(r.Program).Resource(r.Agreements).Resource(r.Customers).Resource(r.Invitations).
-		Resource(r.Earnings).Resource(r.Payouts).Resource(r.Statement)
+		Resource(r.Earnings).Resource(r.Payouts).Resource(r.Statement).Resource(r.MyPrices).Resource(r.Bills).
+		Resource(r.CustomerInvoices)
 	p.Widgets(r.Stats, r.Progress)
 	return r
 }

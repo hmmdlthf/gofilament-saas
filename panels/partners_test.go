@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golaravel/gofilament-saas/panels"
 	"github.com/golaravel/gofilament-saas/partners"
@@ -43,7 +44,8 @@ func newPartnerApp(t *testing.T) *partnerApp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := partners.New(partners.Options{Store: partners.NewMemoryStore(), Config: partners.Config{Agents: true, Resellers: true},
+	m, err := partners.New(partners.Options{Store: partners.NewMemoryStore(), Config: partners.Config{Agents: true, Resellers: true, Distributors: true},
+		LinkKey: []byte("links"),
 		Billing: b, Ledger: ledger.New(ledger.Options{}), Events: ev, BaseURL: "https://app.test",
 		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
 		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
@@ -67,9 +69,11 @@ func newPartnerApp(t *testing.T) *partnerApp {
 	panels.Reseller(resellerPanel, m)
 	customerPanel := filament.NewPanel("app").Path("/app").TokenValidator(user).Tenancy(tenancy())
 	panels.CustomerPartner(customerPanel, m)
+	distPanel := filament.NewPanel("dist").Path("/dist").TokenValidator(user).Tenancy(tenancy())
+	panels.Distributor(distPanel, m)
 	app := golaravel.New()
 	m.Routes(app.Router)
-	for _, p := range []*filament.Panel{central, partnerPanel, resellerPanel, customerPanel} {
+	for _, p := range []*filament.Panel{central, partnerPanel, resellerPanel, customerPanel, distPanel} {
 		if err := p.Register(app); err != nil {
 			t.Fatal(err)
 		}
@@ -367,4 +371,122 @@ func mustInvite(t *testing.T, m *partners.Manager) string {
 		t.Fatal(err)
 	}
 	return i.ID
+}
+
+// activate takes an approved partner through onboarding with the screens.
+func (a *partnerApp) activate(t *testing.T, panel string, p *partners.Partner, step string) *partners.Partner {
+	t.Helper()
+	ctx := context.Background()
+	a.ok(t, panel, p.TenantID, "PUT", "partner-program/"+p.ID, map[string]any{"country": "DE", "address": "Weg 1", "tax_id": "DE1"})
+	cur, _ := a.m.CurrentAgreements(ctx, p)
+	a.ok(t, panel, p.TenantID, "POST", "partner-agreements/"+cur[0].ID+"/actions/accept", nil)
+	a.ok(t, "central", "", "POST", "partners/"+p.ID+"/actions/step", map[string]any{"step": step, "done": "1"})
+	p, _ = a.m.Partner(ctx, p.ID)
+	if p.Status != partners.Active {
+		t.Fatalf("%s not active: %s", p.Name, p.Status)
+	}
+	return p
+}
+
+func TestPartnerBillsScreens(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	for _, k := range []string{"reseller", "distributor"} {
+		a.ok(t, "central", "", "POST", "partner-tiers", map[string]any{"kind": k, "name": "Base", "key": "base", "rank": "1", "discount_pct": "20",
+			"payment_terms_days": "30"})
+		a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": k, "key": "partner", "title": "Terms", "body": "{{partner.name}}"})
+	}
+	plan, _ := a.b.SavePlan(ctx, &saas.Plan{Key: "pro", Name: "Pro"})
+	price, _ := a.b.CreatePrice(ctx, saas.Price{PlanID: plan.ID, Currency: "USD", Amount: 10000, Collection: saas.CollectInvoice})
+
+	// a partner-billed reseller, approved from the queue
+	inv, _, _ := m.Invite(ctx, partners.Reseller, "buy@whole.test", "Whole", "staff")
+	r, _ := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Whole", Email: "buy@whole.test", Invite: inv.ID})
+	a.ok(t, "central", "", "POST", "partner-applications/"+r.ID+"/actions/approve", map[string]any{"billing_mode": "partner_bills"})
+	r, _ = m.Partner(ctx, r.ID)
+	r = a.activate(t, "reseller", r, "billing")
+	// staff give it a platform price list and a credit limit
+	a.ok(t, "central", "", "POST", "partner-price-lists", map[string]any{"name": "Whole special", "partner_id": r.ID,
+		"items_data": []any{map[string]any{"price_id": price.ID, "cost": "70.00"}}})
+	if _, cost, _ := m.Cost(ctx, r, price, time.Now()); cost != 7000 {
+		t.Fatalf("cost %d", cost)
+	}
+	a.ok(t, "central", "", "PUT", "partners/"+r.ID, map[string]any{"name": "Whole", "email": "buy@whole.test", "billing_mode": "partner_bills",
+		"credit_limit_data": map[string]any{"usd": "100000"}})
+	if r, _ = m.Partner(ctx, r.ID); r.CreditLimit["USD"] != 100000 {
+		t.Fatalf("credit limit %+v", r.CreditLimit)
+	}
+	// its panel: its prices, no earnings
+	_, prices := a.call(t, "reseller", r.TenantID, "GET", "my-prices", nil)
+	if !strings.Contains(prices, "USD 70.00") || !strings.Contains(prices, "USD 100.00") {
+		t.Fatalf("my prices: %s", prices)
+	}
+	a.ok(t, "reseller", r.TenantID, "PUT", "my-prices/"+price.ID, map[string]any{"price": "125.00"})
+	if code, _ := a.call(t, "reseller", r.TenantID, "GET", "partner-commissions", nil); code == 200 {
+		t.Fatal("a partner-billed reseller sees earnings")
+	}
+	a.ok(t, "reseller", r.TenantID, "PUT", "partner-program/"+r.ID, map[string]any{"country": "DE", "address": "Weg 1", "gateway_id": "test"})
+	if r, _ = m.Partner(ctx, r.ID); r.GatewayID != "test" || r.Prices[price.ID] != 12500 {
+		t.Fatalf("reseller settings %+v %+v", r.GatewayID, r.Prices)
+	}
+	// it creates a customer and orders: billed to it, the customer invoiced at its price
+	a.ok(t, "reseller", r.TenantID, "POST", "partner-customers", map[string]any{"name": "Beta", "email": "it@beta.test"})
+	a.ok(t, "reseller", r.TenantID, "POST", "partner-customers/cust-it/actions/order", map[string]any{"price_id": price.ID})
+	if s, _ := a.b.LiveSubscription(ctx, "cust-it"); s == nil || s.BilledTo != r.ID {
+		t.Fatalf("subscription %+v", s)
+	}
+	_, cinv := a.call(t, "reseller", r.TenantID, "GET", "customer-invoices", nil)
+	if !strings.Contains(cinv, "USD 125.00") || !strings.Contains(cinv, "/partners/pay?") {
+		t.Fatalf("customer invoices: %s", cinv)
+	}
+	if code, _ := a.call(t, "reseller", r.TenantID, "GET", "partner-statements", nil); code != 200 {
+		t.Fatalf("bills: %d", code)
+	}
+
+	// a distributor with its own price list and a reseller of its own
+	dinv, _, _ := m.Invite(ctx, partners.Distributor, "ops@dist.test", "Dist", "staff")
+	d, _ := m.Apply(ctx, partners.Application{Kind: partners.Distributor, Name: "Dist", Email: "ops@dist.test", Invite: dinv.ID})
+	a.ok(t, "central", "", "POST", "partner-applications/"+d.ID+"/actions/approve", nil)
+	d, _ = m.Partner(ctx, d.ID)
+	d = a.activate(t, "dist", d, "billing")
+	a.ok(t, "dist", d.TenantID, "POST", "partner-price-lists", map[string]any{"name": "For my resellers",
+		"items_data": []any{map[string]any{"price_id": price.ID, "cost": "85.00"}}})
+	if lists, _ := m.PriceLists(ctx, d.ID); len(lists) != 1 || lists[0].Items[price.ID] != 8500 {
+		t.Fatalf("distributor lists %+v", lists)
+	}
+	if _, platform := a.call(t, "central", "", "GET", "partner-price-lists", nil); strings.Contains(platform, "For my resellers") {
+		t.Fatal("the platform screen shows a distributor's list")
+	}
+	a.ok(t, "dist", d.TenantID, "POST", "my-resellers", map[string]any{"email": "shop@shop.test", "name": "Shop"})
+	invs, _, _ := m.Invites(ctx, partners.Filter{})
+	var shopInvite *partners.Invite
+	for _, i := range invs {
+		if i.Email == "shop@shop.test" {
+			shopInvite = i
+		}
+	}
+	if shopInvite == nil || shopInvite.ParentID != d.ID {
+		t.Fatalf("invite %+v", shopInvite)
+	}
+	shop, _ := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Shop", Email: "shop@shop.test", Invite: shopInvite.ID})
+	if _, list := a.call(t, "dist", d.TenantID, "GET", "my-resellers", nil); !strings.Contains(list, "Shop") {
+		t.Fatalf("my resellers: %s", list)
+	}
+	if code, _ := a.call(t, "dist", "other-org", "GET", "my-resellers/"+shop.ID, nil); code == 200 {
+		t.Fatal("another org sees the reseller")
+	}
+	for _, path := range []string{"partner-statements", "reseller-statements"} {
+		if code, _ := a.call(t, "dist", d.TenantID, "GET", path, nil); code != 200 {
+			t.Fatalf("%s: %d", path, code)
+		}
+	}
+	if code, _ := a.call(t, "central", "", "GET", "partner-statements", nil); code != 200 {
+		t.Fatalf("admin statements: %d", code)
+	}
+	// move the reseller's customers to direct billing
+	a.ok(t, "central", "", "POST", "partners/"+r.ID+"/actions/direct", nil)
+	if s, _ := a.b.LiveSubscription(ctx, "cust-it"); s.BilledTo != "" {
+		t.Fatal("not moved")
+	}
 }

@@ -56,6 +56,38 @@ func (m *Manager) subscribeEvents() {
 		}
 		return nil
 	}
+	m.listen(saas.EventPeriodStarted, func(p any) error {
+		if e, ok := p.(saas.Event); ok && e.Subscription != nil && e.Subscription.BilledTo != "" {
+			if err := m.onPeriod(bg, e.Subscription, e.PeriodStart, e.PeriodEnd); err != nil {
+				m.log.Error("partners: period charge", "subscription", e.Subscription.ID, "error", err)
+			}
+		}
+		return nil
+	})
+	m.listen(saas.EventPlanChanged, func(p any) error {
+		if e, ok := p.(saas.Event); ok && e.Subscription != nil && e.Subscription.BilledTo != "" {
+			if err := m.onChange(bg, e); err != nil {
+				m.log.Error("partners: change charge", "subscription", e.Subscription.ID, "error", err)
+			}
+		}
+		return nil
+	})
+	m.listen(invoice.EventPaid, func(p any) error {
+		if e, ok := p.(invoice.Event); ok && e.Invoice != nil && e.Invoice.Meta["partner_statement"] != "" {
+			if err := m.onStatementPaid(bg, e.Invoice); err != nil {
+				m.log.Error("partners: statement paid", "invoice", e.Invoice.ID, "error", err)
+			}
+		}
+		return nil
+	})
+	m.listen("payment."+string(payment.StatusPaid), func(p any) error {
+		if e, ok := p.(payment.StatusEvent); ok && e.Payment != nil && e.Payment.Metadata["partner_invoice"] != "" {
+			if err := m.onCustomerPayment(bg, e.Payment); err != nil {
+				m.log.Error("partners: customer payment", "payment", e.Payment.ID, "error", err)
+			}
+		}
+		return nil
+	})
 	m.listen("payment."+string(payment.StatusRefunded), refund)
 	m.listen("payment."+string(payment.StatusPartiallyRefunded), refund)
 }
@@ -84,12 +116,17 @@ func pickRule(rules []Rule, planID, tierID string) *Rule {
 	return &rules[best]
 }
 
-// share is amount × part / whole, rounded half up.
+// share is amount × part / whole, rounded half away from zero (credits,
+// with a negative part, round like charges).
 func share(amount, part, whole int64) int64 {
 	if whole <= 0 {
 		return 0
 	}
-	return (amount*part*2 + whole) / (whole * 2)
+	n := amount * part
+	if n < 0 {
+		return -((-n*2 + whole) / (whole * 2))
+	}
+	return (n*2 + whole) / (whole * 2)
 }
 
 // onInvoicePaid earns the commission of a paid customer invoice for the
@@ -493,15 +530,26 @@ func (m *Manager) approveDue(ctx context.Context) (int, error) {
 type DueResult struct {
 	Approved      int
 	TiersReviewed int
+	Statements    int
+	Suspended     int
 }
 
-// RunDue approves commissions whose hold ended and runs the tier review
-// when it is due. Call it from a scheduler every few minutes.
+// RunDue approves commissions whose hold ended, issues last month's partner
+// statements, suspends partners with overdue statements, and runs the tier
+// review when it is due. Call it from a scheduler every few minutes.
 func (m *Manager) RunDue(ctx context.Context) (DueResult, error) {
 	var r DueResult
 	var err error
 	if m.ledger != nil {
 		if r.Approved, err = m.approveDue(ctx); err != nil {
+			return r, err
+		}
+	}
+	if m.billing != nil && (m.cfg.Resellers || m.cfg.Distributors) {
+		if r.Statements, err = m.CloseStatements(ctx); err != nil {
+			return r, err
+		}
+		if r.Suspended, err = m.enforceOverdue(ctx); err != nil {
 			return r, err
 		}
 	}

@@ -228,6 +228,22 @@ func myProgram(m *partners.Manager, o AgentOptions, group string) *filament.Base
 			forms.TextInput("website").Label("Website"),
 			forms.TextInput("tax_id").Label("Tax ID"),
 			forms.Textarea("address").Label("Address").Required(),
+			help(forms.Select("gateway_id").Label("Payment gateway for your customers").OptionsUsing(func(ctx context.Context) []forms.Option {
+				fc := filament.FromContext(ctx)
+				if fc == nil || m.Billing() == nil {
+					return nil
+				}
+				pt, err := o.PartnerOf(fc)
+				if err != nil || pt.Mode() != partners.PartnerBills {
+					return nil
+				}
+				gs, _ := m.Billing().Payments().GatewayConfigs(payment.ForTenant(ctx, pt.TenantID))
+				var out []forms.Option
+				for _, g := range gs {
+					out = append(out, forms.Option{Value: g.ID, Label: payment.Pick(g.Name, g.ID)})
+				}
+				return out
+			}), "Partner-billed resellers: your customers pay your invoices through it."),
 		))
 	})
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
@@ -261,8 +277,16 @@ func myProgram(m *partners.Manager, o AgentOptions, group string) *filament.Base
 			return err
 		}
 		_, err = m.UpdatePartner(ctx.GoContext(), p.ID, actor(ctx.GoContext()), func(p *partners.Partner) error {
-			p.Contact, p.Phone, p.Country = str(data["contact"]), str(data["phone"]), str(data["country"])
-			p.Website, p.TaxID, p.Address = str(data["website"]), str(data["tax_id"]), str(data["address"])
+			// a partial update: fields not sent keep their value
+			for key, dst := range map[string]*string{"contact": &p.Contact, "phone": &p.Phone, "country": &p.Country,
+				"website": &p.Website, "tax_id": &p.TaxID, "address": &p.Address} {
+				if v, ok := data[key]; ok {
+					*dst = str(v)
+				}
+			}
+			if g, ok := data["gateway_id"]; ok && p.Mode() == partners.PartnerBills {
+				p.GatewayID = str(g)
+			}
 			return nil
 		})
 		if err != nil {

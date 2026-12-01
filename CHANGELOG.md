@@ -2,6 +2,30 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Partner-billed subscriptions** (`saas`):
+  - `Subscription.BilledTo` and `SubscribeRequest.BilledTo` bill a subscription to a partner, so the customer is never invoiced.
+  - Events: `EventPeriodStarted` for each paid period, and `EventPlanChanged` with the price and period it moved from.
+  - `SetBilledTo` moves a subscription to direct billing, or to a partner.
+  - `Billing.IssuerID`.
+- **Resellers who bill their own customers, and distributors** (`partners`, phase 4):
+  - **Cost:** price lists from the platform or a distributor, for everyone, a tier or a partner; otherwise list price less the tier discount.
+  - **Charges:** each period of a partner-billed subscription is charged at cost, up the chain (reseller, then distributor). Mid-period changes are prorated.
+  - **Statements:** a monthly consolidated invoice per seller, buyer and currency, issued by the platform or by the distributor's own issuer. Due dates follow the tier's payment terms.
+  - **Credit and overdue:** credit limits per partner or tier; suspension when a statement is overdue past a grace period, lifted when it is paid; an at-risk event for its customers; `MoveToDirect`.
+  - **The reseller's own billing:** its own prices; invoices to its customers from its own issuer; signed pay links through its own gateway, with the payment recorded.
+  - **Distributors:** they invite their own resellers, keep price lists for them, and record their payments.
+- **Screens:**
+  - Super admin: Price lists and Partner statements; billing mode, distributor and credit limit on the partner edit form; *Move customers to direct billing*; reseller hold and grace settings.
+  - Reseller panel: My prices, Bills, Customer invoices and a payment gateway setting for partner-billed resellers; Earnings, Payouts and Statement only for platform-billed ones.
+  - `panels.Distributor`: Resellers, Price lists, Statements, Reseller statements.
+
+### Fixed
+- Saving a partner's profile without some fields no longer clears them (it cleared the partner's tenant when the field wasn't sent).
+- The billing mode field was missing from the super admin's partner edit form.
+
 ## [v0.3.0] - 2026-12-01
 
 ### Added
