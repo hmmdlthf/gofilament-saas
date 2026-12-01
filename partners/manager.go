@@ -52,6 +52,13 @@ type Options struct {
 	// ProvisionTenant creates the partner org's tenant (and its first
 	// user) when an application is approved, returning the tenant id.
 	ProvisionTenant func(ctx context.Context, p *Partner) (string, error)
+	// ProvisionCustomer creates the tenant (and first user) of a customer a
+	// reseller creates, returning the tenant id. Without it resellers can
+	// only invite existing customers.
+	ProvisionCustomer func(ctx context.Context, p *Partner, c NewCustomer) (string, error)
+	// CustomerURL is the link in a reseller's invitation to a customer:
+	// the customer's billing page where it accepts.
+	CustomerURL func(i *CustomerInvite) string
 	// Archive stores a copy of an accepted agreement (a PDF in golaravel
 	// storage, say) and returns its path.
 	Archive func(ctx context.Context, a *Acceptance) (string, error)
@@ -63,22 +70,24 @@ type Options struct {
 
 // Manager runs the partner programs.
 type Manager struct {
-	store     Store
-	cfg       Config
-	billing   *saas.Billing
-	ledger    *ledger.Ledger
-	payments  *payment.Manager
-	listen    func(name string, l events.Listener)
-	dispatch  func(name string, payload any)
-	baseURL   string
-	prefix    string
-	landing   string
-	cookie    string
-	provision func(ctx context.Context, p *Partner) (string, error)
-	archive   func(ctx context.Context, a *Acceptance) (string, error)
-	inviteTTL time.Duration
-	now       func() time.Time
-	log       *slog.Logger
+	store             Store
+	cfg               Config
+	billing           *saas.Billing
+	ledger            *ledger.Ledger
+	payments          *payment.Manager
+	listen            func(name string, l events.Listener)
+	dispatch          func(name string, payload any)
+	baseURL           string
+	prefix            string
+	landing           string
+	cookie            string
+	provision         func(ctx context.Context, p *Partner) (string, error)
+	archive           func(ctx context.Context, a *Acceptance) (string, error)
+	provisionCustomer func(ctx context.Context, p *Partner, c NewCustomer) (string, error)
+	customerURL       func(i *CustomerInvite) string
+	inviteTTL         time.Duration
+	now               func() time.Time
+	log               *slog.Logger
 }
 
 // New returns a Manager and starts listening for paid and credited
@@ -87,13 +96,13 @@ func New(opts Options) (*Manager, error) {
 	if opts.Store == nil {
 		return nil, fmt.Errorf("%w: Store is required", ErrInvalid)
 	}
-	if opts.Config.Agents && (opts.Billing == nil || opts.Ledger == nil) {
-		return nil, fmt.Errorf("%w: agents need Billing and Ledger", ErrInvalid)
+	if (opts.Config.Agents || opts.Config.Resellers) && (opts.Billing == nil || opts.Ledger == nil) {
+		return nil, fmt.Errorf("%w: agents and resellers need Billing and Ledger", ErrInvalid)
 	}
 	m := &Manager{store: opts.Store, cfg: opts.Config, billing: opts.Billing, ledger: opts.Ledger, payments: opts.Payments,
 		baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(payment.Pick(opts.Prefix, "/partners"), "/"),
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
-		archive: opts.Archive, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
+		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour
 	}
@@ -143,6 +152,9 @@ func (m *Manager) EnabledKinds() []Kind {
 	}
 	return out
 }
+
+// Now is the manager's clock.
+func (m *Manager) Now() time.Time { return m.now() }
 
 // Billing returns the billing the manager earns commissions on.
 func (m *Manager) Billing() *saas.Billing { return m.billing }
@@ -494,8 +506,10 @@ type ApproveRequest struct {
 	// ProgramID is an agent's commission program; default the default
 	// program.
 	ProgramID string
-	Note      string
-	By        string
+	// BillingMode of a reseller; default PlatformBills.
+	BillingMode BillingMode
+	Note        string
+	By          string
 }
 
 // Approve accepts an application: the partner starts onboarding on the
@@ -522,6 +536,12 @@ func (m *Manager) Approve(ctx context.Context, id string, req ApproveRequest) (*
 	p, err = m.transition(ctx, id, req.By, "", []Status{Applied, UnderReview}, Onboarding, func(p *Partner) error {
 		now := m.now()
 		p.ApprovedAt, p.ReviewedBy, p.ReviewNote, p.ProgramID = now, req.By, req.Note, req.ProgramID
+		if p.Kind != Agent && req.BillingMode != "" {
+			if req.BillingMode != PlatformBills && req.BillingMode != PartnerBills {
+				return fmt.Errorf("%w: billing mode %q", ErrInvalid, req.BillingMode)
+			}
+			p.BillingMode = req.BillingMode
+		}
 		if tierID != "" {
 			p.TierID = tierID
 			p.TierHistory = append(p.TierHistory, TierChange{To: tierID, At: now, Reason: "approved"})

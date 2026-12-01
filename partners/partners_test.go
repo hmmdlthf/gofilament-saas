@@ -77,13 +77,17 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 	}
 	m, err := partners.New(partners.Options{Store: newStore(t), Config: cfg, Billing: b,
 		Ledger: ledger.New(ledger.Options{Now: clk.now}), Events: ev, BaseURL: "https://app.test", Now: clk.now,
-		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil }})
+		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
+		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
+			return "cust-" + strings.ReplaceAll(strings.Split(c.Email, "@")[0], ".", "-"), nil
+		},
+		CustomerURL: func(i *partners.CustomerInvite) string { return "https://app.test/app/billing/partner?invite=" + i.ID }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &env{m: m, b: b, pay: pay, inv: inv, ev: ev, clock: clk}
 	for _, n := range []string{partners.EventTierChanged, partners.EventTierWarning, partners.EventAttributionRefused,
-		partners.EventCommissionCreated, "partners.partner.active", partners.EventInvited} {
+		partners.EventCommissionCreated, "partners.partner.active", partners.EventInvited, partners.EventCustomerInvited, partners.EventOrder} {
 		ev.Listen(n, func(name string) events.Listener {
 			return func(any) error { e.mu.Lock(); e.fired = append(e.fired, name); e.mu.Unlock(); return nil }
 		}(n))
@@ -764,8 +768,156 @@ func runSQL(t *testing.T, driver, dsn string) {
 	}
 	for name, fn := range map[string]func(*testing.T){
 		"applications": TestApplicationsAndOnboarding, "commissions": TestAgentCommissions, "refunds": TestRefundDuringHoldAndFlags,
-		"tiers": TestTiers, "reseller": TestResellerReplacesAgent, "links": TestReferralLinksAndApplyForm,
+		"tiers": TestTiers, "reseller": TestResellerReplacesAgent, "platform_bills": TestResellerPlatformBills, "links": TestReferralLinksAndApplyForm,
 	} {
 		t.Run(name, fn)
+	}
+}
+
+// activeReseller applies, approves and onboards a reseller.
+func (e *env) activeReseller(t *testing.T, name, email string, mode partners.BillingMode) *partners.Partner {
+	t.Helper()
+	ctx := context.Background()
+	m := e.m
+	open(t, m, partners.Reseller)
+	if list, _, _ := m.Agreements(ctx, partners.AgreementQuery{Kind: partners.Reseller}); len(list) == 0 {
+		must(m.PublishAgreement(ctx, partners.Agreement{Kind: partners.Reseller, Title: "Reseller agreement",
+			Body: "{{partner.name}} buys at {{tier.discount}} off list price."}))
+	}
+	p := must(m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: name, Email: email, Country: "gb", TaxID: "GB1"}))
+	p = must(m.Approve(ctx, p.ID, partners.ApproveRequest{BillingMode: mode}))
+	p = must(m.UpdatePartner(ctx, p.ID, "r", func(p *partners.Partner) error { p.Address = "2 High St"; return nil }))
+	cur := must(m.CurrentAgreements(ctx, p))
+	acc := must(m.Accept(ctx, p.ID, cur[0].ID, partners.AcceptInfo{UserID: "r1"}))
+	if !strings.Contains(acc.Text, "% off list price") {
+		t.Fatalf("reseller agreement %q", acc.Text)
+	}
+	p = must(m.CompleteStep(ctx, p.ID, partners.StepPayoutAccount, true, "staff"))
+	if p.Status != partners.Active {
+		t.Fatalf("reseller not active: %s", p.Status)
+	}
+	return p
+}
+
+func TestResellerPlatformBills(t *testing.T) {
+	e := newEnv(t, partners.Config{Agents: true, Resellers: true})
+	ctx := context.Background()
+	m := e.m
+	must(m.SaveTier(ctx, &partners.Tier{Kind: partners.Reseller, Key: "registered", Name: "Registered", Rank: 1, Discount: 1000}))
+	must(m.SaveTier(ctx, &partners.Tier{Kind: partners.Reseller, Key: "gold", Name: "Gold", Rank: 2, Discount: 2000,
+		Criteria: []partners.Criterion{{Metric: partners.Revenue12M, Min: 10000, Currency: "USD"}}}))
+	e.program(t, partners.Rule{Type: partners.Percent, Rate: 1000})
+	agent := e.activeAgent(t, "Agency", "me@agency.test")
+	r := e.activeReseller(t, "Resell Ltd", "sales@resell.test", "")
+	if r.Mode() != partners.PlatformBills {
+		t.Fatalf("mode %s", r.Mode())
+	}
+
+	// an agent's customer accepts the reseller's invitation: the reseller replaces the agent
+	acme := e.customer(t, "acme")
+	code := must(m.Codes(ctx, agent.ID))[0]
+	agentAttr := must(m.Attribute(ctx, partners.AttributeRequest{TenantID: "acme", Code: code.ID}))
+	if _, err := m.InviteCustomer(ctx, r.ID, partners.CustomerInviteRequest{Email: "sales@resell.test"}); !errors.Is(err, partners.ErrSelfReferral) {
+		t.Fatalf("self invite: %v", err)
+	}
+	inv := must(m.InviteCustomer(ctx, r.ID, partners.CustomerInviteRequest{Email: acme.Email, Name: "Acme", Message: "We'll look after you"}))
+	if _, err := m.InviteCustomer(ctx, r.ID, partners.CustomerInviteRequest{Email: acme.Email}); !errors.Is(err, partners.ErrDuplicate) {
+		t.Fatalf("second invite: %v", err)
+	}
+	if e.count(partners.EventCustomerInvited) != 1 {
+		t.Fatal("no invitation event")
+	}
+	// the customer sees it by its billing email, and accepts
+	open := must(m.InvitesForCustomer(ctx, "acme"))
+	if len(open) != 1 || open[0].ID != inv.ID {
+		t.Fatalf("invites for acme %+v", open)
+	}
+	if _, err := m.AcceptCustomerInvite(ctx, inv.ID, "", "owner"); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("accept without tenant: %v", err)
+	}
+	a := must(m.AcceptCustomerInvite(ctx, inv.ID, "acme", "owner"))
+	if a.PartnerID != r.ID || a.Source != partners.SourceInvitation {
+		t.Fatalf("attribution %+v", a)
+	}
+	if old := must(m.Attribution(ctx, agentAttr.ID)); old.Live() {
+		t.Fatal("agent still attributed")
+	}
+	if _, err := m.AcceptCustomerInvite(ctx, inv.ID, "acme", "owner"); !errors.Is(err, partners.ErrStatus) {
+		t.Fatalf("accepted twice: %v", err)
+	}
+	if _, err := m.InviteCustomer(ctx, r.ID, partners.CustomerInviteRequest{Email: acme.Email, TenantID: "acme"}); !errors.Is(err, partners.ErrDuplicate) {
+		t.Fatalf("invite own customer: %v", err)
+	}
+	// another reseller can't take it; a declined invitation stays declined
+	r2 := e.activeReseller(t, "Other Resell", "hi@other.test", "")
+	inv2 := must(m.InviteCustomer(ctx, r2.ID, partners.CustomerInviteRequest{Email: acme.Email}))
+	if _, err := m.AcceptCustomerInvite(ctx, inv2.ID, "acme", "owner"); !errors.Is(err, partners.ErrDuplicate) {
+		t.Fatalf("second reseller: %v", err)
+	}
+	must(m.DeclineCustomerInvite(ctx, inv2.ID, "acme", "owner"))
+	if open := must(m.InvitesForCustomer(ctx, "acme")); len(open) != 0 {
+		t.Fatalf("still open %+v", open)
+	}
+
+	// the reseller creates a customer and orders for it
+	c2, a2 := must2(m.CreateCustomer(ctx, r.ID, partners.NewCustomer{Name: "Beta Co", Email: "it@beta.test", Country: "gb"}))
+	if c2.TenantID != "cust-it" || a2.Source != partners.SourceCreated || a2.CustomerLabel != "Beta Co" {
+		t.Fatalf("created %+v %+v", c2, a2)
+	}
+	s := must(m.Order(ctx, r.ID, "acme", partners.OrderRequest{PriceID: e.pro.ID, By: "rep"}))
+	if s.Meta["partner"] != r.ID || e.count(partners.EventOrder) != 1 {
+		t.Fatalf("order %+v", s)
+	}
+	if _, err := m.Order(ctx, r2.ID, "acme", partners.OrderRequest{PriceID: e.pro.ID}); !errors.Is(err, partners.ErrNotFound) {
+		t.Fatalf("ordering for another's customer: %v", err)
+	}
+	if _, err := m.CancelOrder(ctx, r2.ID, s.ID, true, ""); !errors.Is(err, partners.ErrNotFound) {
+		t.Fatalf("canceling another's order: %v", err)
+	}
+	if _, err := m.Order(ctx, agent.ID, "acme", partners.OrderRequest{PriceID: e.pro.ID}); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("agents don't order: %v", err)
+	}
+
+	// the platform bills list price; the reseller earns its 10% discount as margin
+	e.payNext(t, s.ID)
+	list := e.comms(partners.CommissionQuery{PartnerID: r.ID})
+	if len(list) != 1 || list[0].Kind != partners.KindMargin || list[0].Amount != 1000 || list[0].Rate != 1000 {
+		t.Fatalf("margin %+v", list)
+	}
+	if n := len(e.comms(partners.CommissionQuery{PartnerID: agent.ID})); n != 0 {
+		t.Fatalf("agent earned on a reseller's customer: %d", n)
+	}
+	e.clock.add(31 * 24 * time.Hour)
+	must(m.RunDue(ctx))
+	if b := e.balance(t, r.ID); b.Payable != 1000 {
+		t.Fatalf("margin payable %+v", b)
+	}
+	// revenue lifts the reseller to Gold; the next invoice earns 20%
+	must(m.ReviewTiers(ctx, true))
+	if r = must(m.Partner(ctx, r.ID)); r.TierID == "" || must(m.Tier(ctx, r.TierID)).Key != "gold" {
+		t.Fatalf("tier %s", r.TierID)
+	}
+	must(e.b.RunDue(ctx))
+	e.payNext(t, s.ID)
+	if list = e.comms(partners.CommissionQuery{PartnerID: r.ID, Status: partners.Pending}); len(list) != 1 || list[0].Amount != 2000 {
+		t.Fatalf("gold margin %+v", list)
+	}
+	// changes and cancels go through billing
+	s = must(m.CancelOrder(ctx, r.ID, s.ID, true, ""))
+	if !s.CancelAtPeriodEnd {
+		t.Fatal("not canceled at period end")
+	}
+	s = must(m.ResumeOrder(ctx, r.ID, s.ID))
+	if s.CancelAtPeriodEnd {
+		t.Fatal("not resumed")
+	}
+	custs, n := must2(m.ResellerCustomers(ctx, r.ID, 1, 10))
+	if n != 2 || len(custs) != 2 {
+		t.Fatalf("customers %d", n)
+	}
+	// partner-billed resellers come later
+	pb := e.activeReseller(t, "Wholesale", "buy@wholesale.test", partners.PartnerBills)
+	if _, err := m.InviteCustomer(ctx, pb.ID, partners.CustomerInviteRequest{Email: "x@y.test"}); !errors.Is(err, partners.ErrDisabled) {
+		t.Fatalf("partner bills: %v", err)
 	}
 }

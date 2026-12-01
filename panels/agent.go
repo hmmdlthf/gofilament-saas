@@ -50,31 +50,61 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 	if len(opts) > 0 {
 		o = opts[0]
 	}
+	o = o.withDefaults(m)
+	group := payment.Pick(o.NavigationGroup, "Partner program")
+	c := commonScreens(m, o, group)
+	r := AgentResources{Program: c.program, Agreements: c.agreements, Codes: myCodes(m, o, group), Customers: myCustomers(m, o, group),
+		Commissions: c.commissions, Payouts: c.payouts, Statement: c.statement, Stats: c.stats, Progress: c.progress}
+	p.Resource(r.Program).Resource(r.Agreements)
+	if m.Enabled(partners.Agent) {
+		p.Resource(r.Codes)
+	}
+	p.Resource(r.Customers).Resource(r.Commissions).Resource(r.Payouts).Resource(r.Statement)
+	p.Widgets(r.Stats, r.Progress)
+	return r
+}
+
+// AgentOptions defaults.
+func (o AgentOptions) withDefaults(m *partners.Manager) AgentOptions {
 	if o.PartnerOf == nil {
 		o.PartnerOf = func(ctx *filament.Context) (*partners.Partner, error) {
 			return m.PartnerByTenant(ctx.GoContext(), ctx.Tenant())
 		}
 	}
-	group := payment.Pick(o.NavigationGroup, "Partner program")
+	return o
+}
+
+// common are the screens every partner panel has.
+type common struct {
+	program     *filament.BaseResource[*PartnerRow]
+	agreements  *filament.BaseResource[*MyAgreementRow]
+	commissions *filament.BaseResource[*CommissionRow]
+	payouts     *filament.BaseResource[*PayoutRow]
+	statement   *filament.BaseResource[*StatementRow]
+	stats       *widgets.StatsOverviewWidget
+	progress    *widgets.ProgressWidget
+}
+
+func commonScreens(m *partners.Manager, o AgentOptions, group string) *common {
 	partnerID := func(ctx *filament.Context) string {
 		if pt, err := o.PartnerOf(ctx); err == nil {
 			return pt.ID
 		}
 		return ""
 	}
-	r := AgentResources{
-		Program: myProgram(m, o, group), Agreements: myAgreements(m, o, group), Codes: myCodes(m, o, group),
-		Customers: myCustomers(m, o, group),
-		Commissions: commissionsResource(m, "").NavigationGroup(group).NavigationSort(6).
+	r := &common{
+		program: myProgram(m, o, group), agreements: myAgreements(m, o, group),
+		commissions: commissionsResource(m, "").NavigationGroup(group).NavigationSort(6).
 			CanView(func(ctx *filament.Context, c *CommissionRow) bool { return c.PartnerID == partnerID(ctx) }),
-		Payouts: payoutsResource(m, "").NavigationGroup(group).NavigationSort(7).
+		payouts: payoutsResource(m, "").NavigationGroup(group).NavigationSort(7).
 			CanView(func(ctx *filament.Context, x *PayoutRow) bool { return x.PartnerID == partnerID(ctx) }),
-		Statement: myStatement(m, o, group),
+		statement: myStatement(m, o, group),
 	}
 	// the partner's own commissions and payouts, without staff actions
-	r.Commissions.Table(func(t *tables.Table[*CommissionRow]) *tables.Table[*CommissionRow] {
+	r.commissions.Table(func(t *tables.Table[*CommissionRow]) *tables.Table[*CommissionRow] {
 		return t.Columns(
 			tables.TextColumn[*CommissionRow]("created").Label("Date"),
+			tables.TextColumn[*CommissionRow]("kind_label").Label("Kind"),
 			tables.TextColumn[*CommissionRow]("invoice_number").Label("Invoice"),
 			tables.TextColumn[*CommissionRow]("customer").Label("Customer"),
 			tables.TextColumn[*CommissionRow]("net_text").Label("Commission"),
@@ -82,7 +112,7 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 			tables.TextColumn[*CommissionRow]("hold").Label("Approved on"),
 		).Actions(tables.ViewAction[*CommissionRow]())
 	})
-	r.Commissions.OnList(func(ctx *filament.Context, search, _, _ string, page, perPage int, filters map[string]string) ([]*CommissionRow, int, error) {
+	r.commissions.OnList(func(ctx *filament.Context, search, _, _ string, page, perPage int, filters map[string]string) ([]*CommissionRow, int, error) {
 		id := partnerID(ctx)
 		if id == "" {
 			return nil, 0, nil
@@ -98,7 +128,7 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 		}
 		return rows, n, nil
 	})
-	r.Payouts.OnList(func(ctx *filament.Context, _, _, _ string, page, perPage int, _ map[string]string) ([]*PayoutRow, int, error) {
+	r.payouts.OnList(func(ctx *filament.Context, _, _, _ string, page, perPage int, _ map[string]string) ([]*PayoutRow, int, error) {
 		id := partnerID(ctx)
 		if id == "" {
 			return nil, 0, nil
@@ -113,7 +143,7 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 		}
 		return rows, n, nil
 	})
-	r.Stats = widgets.NewStatsOverviewWidget(func(ctx *filament.Context) []widgets.Stat {
+	r.stats = widgets.NewStatsOverviewWidget(func(ctx *filament.Context) []widgets.Stat {
 		pt, err := o.PartnerOf(ctx)
 		if err != nil {
 			return nil
@@ -133,11 +163,11 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 		return []widgets.Stat{
 			*widgets.NewStat("Owed to you", moneyList(owed)).Description("Approved commissions, paid out next").Color("success"),
 			*widgets.NewStat("On hold", moneyList(held)).Description("Approved after the refund window"),
-			*widgets.NewStat("Customers", strconv.Itoa(live)).Description("Referred and still with you"),
+			*widgets.NewStat("Customers", strconv.Itoa(live)).Description("Customers you look after"),
 			*widgets.NewStat("Tier", tier).Description(strings.ReplaceAll(string(pt.Status), "_", " ")).Color("info"),
 		}
 	}).Span(3).Key("partner-stats")
-	r.Progress = widgets.NewProgressWidget("Next tier").Items(func(ctx *filament.Context) []widgets.ProgressItem {
+	r.progress = widgets.NewProgressWidget("Next tier").Items(func(ctx *filament.Context) []widgets.ProgressItem {
 		pt, err := o.PartnerOf(ctx)
 		if err != nil {
 			return nil
@@ -161,12 +191,6 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 		}
 		return out
 	})
-	p.Resource(r.Program).Resource(r.Agreements)
-	if m.Enabled(partners.Agent) {
-		p.Resource(r.Codes)
-	}
-	p.Resource(r.Customers).Resource(r.Commissions).Resource(r.Payouts).Resource(r.Statement)
-	p.Widgets(r.Stats, r.Progress)
 	return r
 }
 

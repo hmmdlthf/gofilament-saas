@@ -33,6 +33,8 @@ package partners
 import (
 	"errors"
 	"time"
+
+	"github.com/golaravel/gofilament-saas/saas"
 )
 
 var (
@@ -135,6 +137,9 @@ type Partner struct {
 	Steps map[string]time.Time `json:"steps,omitempty"`
 	// PayoutAccountID is the golaravel payout account (pkg/payment).
 	PayoutAccountID string `json:"payout_account_id,omitempty"`
+	// BillingMode is how a reseller's customers are billed (default
+	// PlatformBills).
+	BillingMode BillingMode `json:"billing_mode,omitempty"`
 
 	ReviewNote   string    `json:"review_note,omitempty"`
 	RejectReason string    `json:"reject_reason,omitempty"`
@@ -190,6 +195,26 @@ func (p *Partner) tierAt(t time.Time) string {
 		id = c.To
 	}
 	return id
+}
+
+// BillingMode is how a reseller's customers are billed.
+type BillingMode string
+
+const (
+	// PlatformBills: the platform invoices the customer at list price; the
+	// reseller earns its tier's discount as margin.
+	PlatformBills BillingMode = "platform_bills"
+	// PartnerBills: the reseller buys at partner cost and invoices its
+	// customers itself (a later phase).
+	PartnerBills BillingMode = "partner_bills"
+)
+
+// Mode is the partner's billing mode, defaulting to PlatformBills.
+func (p *Partner) Mode() BillingMode {
+	if p.BillingMode == "" {
+		return PlatformBills
+	}
+	return p.BillingMode
 }
 
 // Live reports whether the partner is approved and not suspended or
@@ -258,6 +283,9 @@ type Settings struct {
 	// downgrade a partner; the ones before are warnings. Default 2.
 	DowngradeAfter int       `json:"downgrade_after,omitempty"`
 	LastTierReview time.Time `json:"last_tier_review,omitzero"`
+	// ResellerHoldDays is how long a reseller's margin is held before it is
+	// approved (the refund window); default 30.
+	ResellerHoldDays int `json:"reseller_hold_days,omitempty"`
 	// FreeEmailDomains are not used for duplicate and self-referral checks
 	// by domain (gmail.com, ...). Default a short list of common ones.
 	FreeEmailDomains []string  `json:"free_email_domains,omitempty"`
@@ -491,6 +519,10 @@ const (
 	SourceLink   Source = "link"
 	SourceCode   Source = "code"
 	SourceManual Source = "manual"
+	// SourceInvitation: the customer accepted a reseller's invitation.
+	SourceInvitation Source = "invitation"
+	// SourceCreated: the reseller created the customer.
+	SourceCreated Source = "created"
 )
 
 // Attribution links a customer tenant to its partner of record for a
@@ -543,18 +575,31 @@ type Reversal struct {
 	Clawback bool `json:"clawback,omitempty"`
 }
 
-// Commission is what a partner earns on one paid customer invoice.
+// CommissionKind tells an agent's commission from a reseller's margin.
+type CommissionKind string
+
+const (
+	KindCommission CommissionKind = "commission"
+	// KindMargin is a platform-bills reseller's margin: list price less its
+	// partner cost (the tier discount).
+	KindMargin CommissionKind = "margin"
+)
+
+// Commission is what a partner earns on one paid customer invoice: an
+// agent's commission or a reseller's margin.
 type Commission struct {
-	ID            string `json:"id"`
-	PartnerID     string `json:"partner_id"`
-	TenantID      string `json:"tenant_id"`
-	AttributionID string `json:"attribution_id"`
-	ProgramID     string `json:"program_id,omitempty"`
-	TierID        string `json:"tier_id,omitempty"`
-	InvoiceID     string `json:"invoice_id"`
-	InvoiceNumber string `json:"invoice_number,omitempty"`
-	PlanID        string `json:"plan_id,omitempty"`
-	Currency      string `json:"currency"`
+	ID string `json:"id"`
+	// Kind is commission (default) or margin.
+	Kind          CommissionKind `json:"kind,omitempty"`
+	PartnerID     string         `json:"partner_id"`
+	TenantID      string         `json:"tenant_id"`
+	AttributionID string         `json:"attribution_id"`
+	ProgramID     string         `json:"program_id,omitempty"`
+	TierID        string         `json:"tier_id,omitempty"`
+	InvoiceID     string         `json:"invoice_id"`
+	InvoiceNumber string         `json:"invoice_number,omitempty"`
+	PlanID        string         `json:"plan_id,omitempty"`
+	Currency      string         `json:"currency"`
 	// Base is the paid amount before tax the commission is on.
 	Base int64 `json:"base"`
 	// Rate (basis points) for percent rules.
@@ -587,6 +632,53 @@ func (c *Commission) Reversed() int64 {
 // Net is what the commission is worth after reversals.
 func (c *Commission) Net() int64 { return c.Amount - c.Reversed() }
 
+// Label is "Commission" or "Margin".
+func (c *Commission) Label() string {
+	if c.Kind == KindMargin {
+		return "Margin"
+	}
+	return "Commission"
+}
+
+// CustomerInviteStatus is where a reseller's invitation to a customer
+// stands.
+type CustomerInviteStatus string
+
+const (
+	InvitePending  CustomerInviteStatus = "pending"
+	InviteAccepted CustomerInviteStatus = "accepted"
+	InviteDeclined CustomerInviteStatus = "declined"
+	InviteCanceled CustomerInviteStatus = "canceled"
+)
+
+// CustomerInvite is a reseller asking a customer to make it its partner.
+// The customer must accept (in its billing page) before the reseller can
+// manage it.
+type CustomerInvite struct {
+	ID        string `json:"id"`
+	PartnerID string `json:"partner_id"`
+	// TenantID is the customer's tenant, when the reseller knows it;
+	// otherwise the invitation matches by Email.
+	TenantID    string               `json:"tenant_id,omitempty"`
+	Email       string               `json:"email"`
+	Name        string               `json:"name,omitempty"`
+	Message     string               `json:"message,omitempty"`
+	Status      CustomerInviteStatus `json:"status"`
+	ExpiresAt   time.Time            `json:"expires_at"`
+	RespondedAt time.Time            `json:"responded_at,omitzero"`
+	RespondedBy string               `json:"responded_by,omitempty"`
+	// AcceptedTenant is the tenant that accepted.
+	AcceptedTenant string    `json:"accepted_tenant,omitempty"`
+	AttributionID  string    `json:"attribution_id,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	Version        int       `json:"version"`
+}
+
+// Open reports whether the invitation can still be answered.
+func (i *CustomerInvite) Open(now time.Time) bool {
+	return i.Status == InvitePending && now.Before(i.ExpiresAt)
+}
+
 // Payout is money paid to a partner by hand (bank transfer, cheque). Its
 // amount comes off the partner's payable balance.
 type Payout struct {
@@ -613,6 +705,10 @@ type Event struct {
 	Attribution *Attribution
 	Acceptance  *Acceptance
 	Invite      *Invite
+	// CustomerInvite is set on the customer invitation events.
+	CustomerInvite *CustomerInvite
+	// Subscription is set on EventOrder.
+	Subscription *saas.Subscription
 	// Link is set on EventInvited: the invitation link to email.
 	Link string
 }
@@ -632,4 +728,12 @@ const (
 	EventCommissionApproved = "partners.commission.approved"
 	EventCommissionReversed = "partners.commission.reversed"
 	EventPayoutRecorded     = "partners.payout.recorded"
+	// EventCustomerInvited fires when a reseller invites a customer
+	// (Event.CustomerInvite, Event.Link: the customer's billing page).
+	EventCustomerInvited  = "partners.customer.invited"
+	EventCustomerAccepted = "partners.customer.accepted"
+	EventCustomerDeclined = "partners.customer.declined"
+	// EventOrder fires when a reseller orders, changes or cancels a
+	// customer's subscription (Event.Reason says what).
+	EventOrder = "partners.order"
 )

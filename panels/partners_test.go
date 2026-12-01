@@ -45,7 +45,10 @@ func newPartnerApp(t *testing.T) *partnerApp {
 	}
 	m, err := partners.New(partners.Options{Store: partners.NewMemoryStore(), Config: partners.Config{Agents: true, Resellers: true},
 		Billing: b, Ledger: ledger.New(ledger.Options{}), Events: ev, BaseURL: "https://app.test",
-		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil }})
+		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
+		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
+			return "cust-" + strings.Split(c.Email, "@")[0], nil
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +60,16 @@ func newPartnerApp(t *testing.T) *partnerApp {
 	partnerPanel := filament.NewPanel("partner").Path("/partner").TokenValidator(user).
 		Tenancy(&filament.TenantConfig{CanAccessTenant: func(*filament.Context, string) bool { return true }})
 	panels.Agent(partnerPanel, m)
+	tenancy := func() *filament.TenantConfig {
+		return &filament.TenantConfig{CanAccessTenant: func(*filament.Context, string) bool { return true }}
+	}
+	resellerPanel := filament.NewPanel("reseller").Path("/reseller").TokenValidator(user).Tenancy(tenancy())
+	panels.Reseller(resellerPanel, m)
+	customerPanel := filament.NewPanel("app").Path("/app").TokenValidator(user).Tenancy(tenancy())
+	panels.CustomerPartner(customerPanel, m)
 	app := golaravel.New()
 	m.Routes(app.Router)
-	for _, p := range []*filament.Panel{central, partnerPanel} {
+	for _, p := range []*filament.Panel{central, partnerPanel, resellerPanel, customerPanel} {
 		if err := p.Register(app); err != nil {
 			t.Fatal(err)
 		}
@@ -256,4 +266,105 @@ func TestPartnerScreens(t *testing.T) {
 	if p, _ = m.Partner(ctx, p.ID); p.Status != partners.Suspended {
 		t.Fatalf("suspend: %s", p.Status)
 	}
+}
+
+func TestResellerScreens(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	a.ok(t, "central", "", "POST", "partner-tiers", map[string]any{"kind": "reseller", "name": "Registered", "key": "registered",
+		"rank": "1", "discount_pct": "15"})
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "reseller", "key": "partner", "title": "Reseller terms",
+		"body": "{{partner.name}} gets {{tier.discount}} off."})
+	inv, _, err := m.Invite(ctx, partners.Reseller, "sales@resell.test", "Resell", "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Resell", Email: "sales@resell.test", Country: "GB",
+		TaxID: "GB1", Invite: inv.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ok(t, "central", "", "POST", "partner-applications/"+r.ID+"/actions/approve", map[string]any{"billing_mode": "platform_bills"})
+	r, _ = m.Partner(ctx, r.ID)
+	org := r.TenantID
+	a.ok(t, "reseller", org, "PUT", "partner-program/"+r.ID, map[string]any{"country": "GB", "address": "2 High St", "tax_id": "GB1"})
+	cur, _ := m.CurrentAgreements(ctx, r)
+	if _, v := a.call(t, "reseller", org, "GET", "partner-agreements/"+cur[0].ID, nil); !strings.Contains(v, "Resell gets 15% off.") {
+		t.Fatalf("agreement: %s", v)
+	}
+	a.ok(t, "reseller", org, "POST", "partner-agreements/"+cur[0].ID+"/actions/accept", nil)
+	a.ok(t, "central", "", "POST", "partners/"+r.ID+"/actions/step", map[string]any{"step": "payout_account", "done": "1"})
+	if r, _ = m.Partner(ctx, r.ID); r.Status != partners.Active {
+		t.Fatalf("reseller %s", r.Status)
+	}
+
+	// invite an existing customer; it accepts in its billing page
+	c, _ := a.b.EnsureCustomer(ctx, saas.Customer{TenantID: "acme", Name: "Acme Labs", Email: "it@acme.test"})
+	a.ok(t, "reseller", org, "POST", "customer-invitations", map[string]any{"email": "it@acme.test", "message": "Hello Acme"})
+	if _, list := a.call(t, "reseller", org, "GET", "partner-customers", nil); strings.Contains(list, "Acme") {
+		t.Fatal("customer visible before consent")
+	}
+	_, mine := a.call(t, "app", "acme", "GET", "billing-partner", nil)
+	if !strings.Contains(mine, "Hello Acme") || !strings.Contains(mine, "Invitation") {
+		t.Fatalf("customer sees: %s", mine)
+	}
+	if _, other := a.call(t, "app", "globex", "GET", "billing-partner", nil); strings.Contains(other, "Hello Acme") {
+		t.Fatal("another tenant sees the invitation")
+	}
+	invs, _, _ := m.CustomerInvites(ctx, r.ID, 0, 0)
+	if code, _ := a.call(t, "app", "globex", "POST", "billing-partner/"+invs[0].ID+"/actions/accept", nil); code == 200 {
+		t.Fatal("another tenant accepted")
+	}
+	a.ok(t, "app", "acme", "POST", "billing-partner/"+invs[0].ID+"/actions/accept", nil)
+	if _, mine = a.call(t, "app", "acme", "GET", "billing-partner", nil); !strings.Contains(mine, "Your partner") || !strings.Contains(mine, "Resell") {
+		t.Fatalf("after accepting: %s", mine)
+	}
+
+	// the reseller orders for it, at list price, and earns margin
+	plan, _ := a.b.SavePlan(ctx, &saas.Plan{Key: "pro", Name: "Pro"})
+	price, _ := a.b.CreatePrice(ctx, saas.Price{PlanID: plan.ID, Currency: "USD", Amount: 10000, Collection: saas.CollectInvoice})
+	a.ok(t, "reseller", org, "POST", "partner-customers/acme/actions/order", map[string]any{"price_id": price.ID, "quantity": "1"})
+	s, err := a.b.LiveSubscription(ctx, "acme")
+	if err != nil || s.CustomerID != c.ID {
+		t.Fatalf("ordered %+v %v", s, err)
+	}
+	_, list := a.call(t, "reseller", org, "GET", "partner-customers", nil)
+	if !strings.Contains(list, "Acme Labs") || !strings.Contains(list, "Pro") || !strings.Contains(list, "/billing/pay?") {
+		t.Fatalf("customers: %s", list)
+	}
+	if _, err := a.inv.RecordPayment(invoice.ForPlatform(ctx), s.LatestInvoiceID, invoice.PaymentRecord{Ref: "b", Amount: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, earn := a.call(t, "reseller", org, "GET", "partner-commissions", nil); !strings.Contains(earn, "Margin") || !strings.Contains(earn, "USD 15.00") {
+		t.Fatalf("earnings: %s", earn)
+	}
+	a.ok(t, "reseller", org, "POST", "partner-customers/acme/actions/cancel", map[string]any{"when": "period_end"})
+	if s, _ = a.b.Subscription(ctx, s.ID); !s.CancelAtPeriodEnd {
+		t.Fatal("not canceled")
+	}
+	a.ok(t, "reseller", org, "POST", "partner-customers/acme/actions/resume", nil)
+	// create a new customer from the panel
+	a.ok(t, "reseller", org, "POST", "partner-customers", map[string]any{"name": "Beta Co", "email": "it@beta.test", "currency": "USD"})
+	if att, err := m.AttributionFor(ctx, "cust-it"); err != nil || att.PartnerID != r.ID {
+		t.Fatalf("created customer %+v %v", att, err)
+	}
+	// another reseller can't see or touch the customer
+	r2, _ := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Other", Email: "o@other.test", Invite: mustInvite(t, m)})
+	r2, _ = m.Approve(ctx, r2.ID, partners.ApproveRequest{})
+	if code, _ := a.call(t, "reseller", r2.TenantID, "GET", "partner-customers/acme", nil); code == 200 {
+		t.Fatal("another reseller sees the customer")
+	}
+	if code, _ := a.call(t, "reseller", r2.TenantID, "POST", "partner-customers/acme/actions/cancel", map[string]any{"when": "now"}); code == 200 {
+		t.Fatal("another reseller canceled")
+	}
+}
+
+func mustInvite(t *testing.T, m *partners.Manager) string {
+	t.Helper()
+	i, _, err := m.Invite(context.Background(), partners.Reseller, "o@other.test", "Other", "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return i.ID
 }

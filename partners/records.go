@@ -20,6 +20,7 @@ const (
 	kindCommission  = "commission"
 	kindPayout      = "payout"
 	kindSettings    = "settings"
+	kindCustInvite  = "customer_invite"
 )
 
 // record is a type kept as a Doc.
@@ -102,6 +103,12 @@ func (p *Payout) ver() *int { return &p.Version }
 func (p *Payout) doc() Doc {
 	return Doc{Kind: kindPayout, ID: p.ID, K1: p.PartnerID, K2: p.Currency, Search: lower(p.Reference, p.Method),
 		CreatedAt: p.CreatedAt}
+}
+
+func (i *CustomerInvite) ver() *int { return &i.Version }
+func (i *CustomerInvite) doc() Doc {
+	return Doc{Kind: kindCustInvite, ID: i.ID, K1: i.PartnerID, K2: string(i.Status), K3: i.TenantID, K4: strings.ToLower(i.Email),
+		Search: lower(i.Email, i.Name), CreatedAt: i.CreatedAt}
 }
 
 func (s *Settings) ver() *int { return &s.Version }

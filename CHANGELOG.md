@@ -2,6 +2,20 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Resellers where the platform bills** (`partners`, phase 3):
+  - **Billing mode** per reseller: `platform_bills`, with `partner_bills` reserved for the next phase. It is set when approving or on the partner.
+  - **Customer invitations with consent.** The customer accepts or declines in its own panel. Accepting makes the reseller its partner of record, replacing an agent.
+  - **Customers the reseller creates,** through `Options.ProvisionCustomer`.
+  - **Ordering for customers:** order, change plan, cancel and resume, at list price, billed by the platform.
+  - **Margin:** the tier discount of every paid invoice, with a hold period, clawback, the ledger, payouts and statements shared with commissions. It counts toward tier reviews.
+- **Screens:**
+  - `panels.Reseller` for the reseller's own panel: Customers (with order actions and pay links), Invitations, Earnings, and the shared program, agreements, payouts and statement screens.
+  - `panels.CustomerPartner` for the customer's panel: *Your partner*, to accept or decline a reseller.
+  - The super admin approval and edit forms pick the billing mode. Commissions show whether each one is a commission or a margin.
+
 ## [v0.2.0] - 2026-12-01
 
 ### Added

@@ -1,11 +1,12 @@
 # Partner programs (`partners`, `panels`)
 
-Partner programs on top of the billing core: **distributors**, **resellers** and **agents** (referral partners). This phase covers:
+Partner programs on top of the billing core: **distributors**, **resellers** and **agents** (referral partners). It covers:
 
 - **the lifecycle every partner goes through:** applications, review, onboarding, agreements and tiers;
-- **the agent program:** referral links, attribution, commissions with a hold period and clawback, manual payouts and statements.
+- **the agent program:** referral links, attribution, commissions with a hold period and clawback, manual payouts and statements;
+- **resellers where the platform bills** (`platform_bills`): customer invitations and consent, customers the reseller creates, ordering for customers, and margin by tier.
 
-Resellers and distributors can already apply, be approved, sign agreements and move between tiers. What they sell and how they are billed comes in the next phases.
+Resellers who bill their own customers (`partner_bills`) and distributors can apply, be approved, sign agreements and move between tiers. What they sell comes in the next phase.
 
 Money is recorded in golaravel's double-entry ledger (`pkg/ledger`). Commissions come from paid `saas` invoices.
 
@@ -26,14 +27,20 @@ m, _ := partners.New(partners.Options{
 	BaseURL: "https://app.example.com",
 	// create the partner org's tenant (and its first user) on approval
 	ProvisionTenant: func(ctx context.Context, p *partners.Partner) (string, error) { return createOrg(ctx, p) },
+	// let resellers create customers: make the tenant and its first user
+	ProvisionCustomer: func(ctx context.Context, p *partners.Partner, c partners.NewCustomer) (string, error) { return createTenant(ctx, c) },
+	// the link in a reseller's invitation: the customer's "Your partner" page
+	CustomerURL: func(i *partners.CustomerInvite) string { return base + "/app/billing-partner" },
 	// optional: keep a copy (a PDF) of every accepted agreement
 	Archive: func(ctx context.Context, a *partners.Acceptance) (string, error) { return savePDF(ctx, a) },
 })
 m.Routes(app.Router)            // /r/:code and the public application form
 app.Router.Use(m.TrackReferrals) // ?ref=CODE on any page sets the cookie
 
-panels.PartnersAdmin(central, m) // super admin screens
-panels.Agent(partnerPanel, m)    // the partner org's own panel (a tenant panel)
+panels.PartnersAdmin(central, m)   // super admin screens
+panels.Agent(agentPanel, m)        // an agent org's own panel (a tenant panel)
+panels.Reseller(resellerPanel, m)  // a reseller org's own panel
+panels.CustomerPartner(appPanel, m) // "Your partner" in the customers' panel: accept or decline resellers
 
 // every few minutes, next to billing.RunDue:
 m.RunDue(ctx) // approves commissions whose hold ended, runs the tier review when due
@@ -59,6 +66,8 @@ Mail is sent from events, the same way as the rest of the app. The module fires 
 | `partners.attribution.created` / `.ended` / `.refused` | a customer was attributed, moved, or refused (self-referral, already attributed) |
 | `partners.commission.created` / `.approved` / `.reversed` | a commission was earned, approved, or partly taken back |
 | `partners.payout.recorded` | staff recorded a payout |
+| `partners.customer.invited` / `.accepted` / `.declined` | a reseller invited a customer (`Event.Link` is the customer's page), and the answer |
+| `partners.order` | a reseller ordered, changed, canceled or resumed a customer's subscription (`Event.Reason` says which) |
 
 ---
 
@@ -190,7 +199,44 @@ When every required step is done, the partner becomes `active`. Only active part
 
 ---
 
-## 7. Screens
+## 7. Resellers (`platform_bills`)
+
+The platform bills the customer at list price. The reseller manages the customer and earns its tier's discount as margin. Microsoft CSP and similar programs work the same way.
+
+- **Billing mode.** Staff choose it when approving, or on the partner's edit form:
+  - `platform_bills` is the default and is available now;
+  - `partner_bills` comes in the next phase, and is refused for customer actions until then.
+- **Tiers** set the reseller's **discount**, which is its margin. The agreement can quote it with `{{tier.discount}}`.
+
+### Getting customers
+
+- **Inviting an existing customer** (*Invitations*, `InviteCustomer`):
+  - The customer sees the invitation in *Your partner* in its own panel, matched by its tenant or by its billing or user email. It accepts or declines there.
+  - Until it accepts, the reseller can't see the customer or order for it.
+  - Accepting makes the reseller its partner of record. A reseller replaces an agent, and a customer that already has a reseller is refused (changing partner is a later phase).
+- **Creating a customer** (*Customers → New*, `CreateCustomer`):
+  - Your `Options.ProvisionCustomer` makes the tenant and its first user.
+  - The module adds the billing customer, and the reseller becomes its partner right away.
+
+### Ordering
+
+`Order`, `ChangeOrder`, `CancelOrder` and `ResumeOrder` (*Customers*: Order, Change plan, Cancel, Keep) work on billing subscriptions:
+
+- only for the reseller's current customers;
+- only while the reseller is active and not restricted.
+
+Invoices go to the customer from the platform, at list price. *Pay link* gives the link of an open invoice, for the reseller to forward.
+
+### Margin
+
+- **What it earns.** Every paid invoice of a reseller's customer earns a `margin` record: the tier discount (at the invoice's issue date) of the paid amount before tax.
+- **How it's handled.** Margin goes through the same machinery as commissions:
+  - a hold period (*reseller hold days*, default 30);
+  - reversal and clawback on refunds and credit notes;
+  - the same ledger accounts, payouts and statements.
+- **Tier reviews.** Margin records count as the reseller's revenue at tier reviews, so its discount grows with its sales.
+
+## 8. Screens
 
 **Super admin** (`panels.PartnersAdmin`), group *Partners*:
 
@@ -214,7 +260,17 @@ A dashboard widget shows:
 - commissions on hold;
 - payouts due.
 
-**The partner's own panel** (`panels.Agent`): a tenant panel whose tenant is the partner org (`Partner.TenantID`), or set `AgentOptions.PartnerOf`. Each screen shows only that partner's records:
+**A reseller's own panel** (`panels.Reseller`) has the same program, agreements, payouts and statement screens as an agent's. It adds:
+
+| Screen | What it does |
+|---|---|
+| Customers | its customers with full billing details, plan, status and renewal. Actions: create a customer, order, change plan, cancel, keep, pay link. |
+| Invitations | invite an existing customer by email; see the answers; withdraw |
+| Earnings | its margin per invoice |
+
+**The customer's panel** (`panels.CustomerPartner`): *Your partner* shows the reseller looking after it and any invitations, with Accept and Decline.
+
+**An agent's own panel** (`panels.Agent`): a tenant panel whose tenant is the partner org (`Partner.TenantID`), or set `AgentOptions.PartnerOf`. Each screen shows only that partner's records:
 
 | Screen | What it does |
 |---|---|
@@ -228,11 +284,11 @@ Widgets: what they are owed, what's on hold, customers and tier, and progress to
 
 ---
 
-## 8. Storage
+## 9. Storage
 
 `partners.Store` keeps every record as a JSON document with a few indexed lookup columns, in one table (`partner_docs`, with an optional prefix) on SQLite, MySQL or Postgres (`NewSQLStore`). `NewMemoryStore` is for tests. Updates are optimistic (a version per record), and every manager method retries on conflicts.
 
-## 9. Not in this phase
+## 10. Not in this release
 
 Each of these is either for the app to do or comes in a later phase:
 
@@ -240,7 +296,8 @@ Each of these is either for the app to do or comes in a later phase:
 - **PDF copies** of agreements and statements: use `Options.Archive` and `Statement`.
 - **Document uploads** on the application form.
 - **EU VAT number (VIES) validation.**
-- **Reseller ordering and margin, consolidated partner invoices, credit limits:** phases 3 and 4.
+- **Resellers who bill their own customers (`partner_bills`), consolidated partner invoices, credit limits, distributors:** phase 4.
+- **Prices a reseller may set within limits:** later.
 - **Partner transfers and delegated access:** phase 5.
 - **Automated payouts:** phase 6.
 - **White-label:** phase 7.
