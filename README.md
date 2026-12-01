@@ -1,6 +1,6 @@
 # gofilament-saas
 
-SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, built on [golaravel](https://github.com/hmmdlthf/golaravel)'s payments, invoices and features. Partner programs come later.
+SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, built on [golaravel](https://github.com/hmmdlthf/golaravel)'s payments, invoices, features and ledger, with partner programs for agents, resellers and distributors.
 
 - **Plans and prices.** A plan's feature values apply to every tenant on it, through golaravel's features plan layer.
 - **Customers and subscriptions:**
@@ -17,7 +17,20 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
   - a super admin panel: dashboard (MRR, churn), plans with feature values, prices, customers, subscriptions, invoices;
   - billing screens in the tenants' own panel: subscription, plans, invoices, card, pay. They work in the Flutter admin too.
 
-See **[docs/billing.md](docs/billing.md)**.
+- **Partner programs** (`partners`):
+  - applications by invitation or open sign-up, with a review queue and duplicate checks;
+  - onboarding checklists;
+  - versioned agreements with clickwrap acceptance records;
+  - tiers reviewed on a schedule, with warnings before a downgrade and manual pins.
+- **Agents:**
+  - referral links and an attribution cookie;
+  - self-referral checks;
+  - commission programs and rules (percent or flat; first payment, recurring or lifetime);
+  - a hold period, and clawback on refunds and credit notes;
+  - manual payouts and statements, in golaravel's double-entry ledger;
+  - a super admin section, and the partner's own panel.
+
+See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 
 ```go
 billing, _ := saas.New(saas.Options{Store: store, Payments: payments, Invoices: invoices, IssuerID: iss.ID,
@@ -28,6 +41,14 @@ billing.Routes(app.Router)
 panels.Admin(central, billing)
 panels.Customer(appPanel, billing)
 // every few minutes: billing.RunDue(ctx)
+
+pm, _ := partners.New(partners.Options{Store: pstore, Config: partners.Config{Agents: true}, Billing: billing,
+	Ledger: ledger.New(ledger.Options{Store: lstore}), Events: ev, BaseURL: "https://app.example.com"})
+pm.Routes(app.Router)
+app.Router.Use(pm.TrackReferrals)
+panels.PartnersAdmin(central, pm)
+panels.Agent(partnerPanel, pm)
+// every few minutes: pm.RunDue(ctx); at signup: pm.AttributeHTTP(ctx, r, tenantID, email)
 ```
 
 ## Install
@@ -35,18 +56,23 @@ panels.Customer(appPanel, billing)
 The module path is `github.com/golaravel/gofilament-saas`, served from this repository. Its dependencies are served from `github.com/hmmdlthf` the same way:
 
 ```
-require github.com/golaravel/gofilament-saas v0.1.0
+require github.com/golaravel/gofilament-saas v0.2.0
 
-replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.1.0
-replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.55.0
-replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.25.2
+replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.2.0
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.57.0
+replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.26.1
 ```
 
 ## Status
 
-This is phase 1 of [the SaaS billing & partners plan](https://github.com/hmmdlthf/gofilament/blob/main/docs/plans/saas-billing-and-partners.md): the billing core. The next phases add:
+This covers phases 1 and 2 of [the SaaS billing & partners plan](https://github.com/hmmdlthf/gofilament/blob/main/docs/plans/saas-billing-and-partners.md):
 
-- partner programs: agents, resellers and distributors;
-- partner panels;
-- commissions;
-- partner payouts.
+- phase 1, the billing core;
+- phase 2, the partner lifecycle and agents.
+
+The next phases add:
+
+- resellers (ordering for customers, margin, their own prices and invoices) and distributors;
+- partner transfers and delegated access;
+- automated partner payouts;
+- white-label.

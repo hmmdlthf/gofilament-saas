@@ -2,6 +2,37 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Partner programs** (`partners`), for distributors, resellers and agents:
+  - **Applications:**
+    - open sign-up or invitation per kind, a public form with extra fields;
+    - a review queue with duplicate checks (email domain, tax ID, payout account);
+    - approve with a starting tier, or reject with a reason and a waiting period.
+  - **Onboarding:** a checklist per kind (agreement, profile, payout account, training ...). Partners become active when the required steps are done.
+  - **Agreements:**
+    - versioned Markdown templates with variables, per kind, tier or partner (custom terms);
+    - required versions with a deadline that restrict partners until they accept;
+    - clickwrap acceptance records (rendered text, SHA-256, user, IP, user agent) and countersigning.
+  - **Tiers:**
+    - benefits, and criteria on revenue, customers, certification or time in the program;
+    - monthly or quarterly reviews (upgrade at once, downgrade after warnings);
+    - manual pins, and progress to the next tier.
+  - **Agents:**
+    - referral codes and `/r/{code}` links, a first- or last-touch attribution cookie;
+    - attribution at signup with self-referral checks and flags;
+    - one partner of record per customer (a reseller replaces an agent).
+  - **Commissions:**
+    - programs of rules (percent or flat; first payment, recurring N months or lifetime; per plan and tier);
+    - a commission on every paid invoice, with a hold period;
+    - reversal and clawback on refunds and credit notes, carried forward when negative.
+  - **Money:** manual payouts, balances, statements and due payouts, all in golaravel's double-entry ledger (`RepairLedger` reposts safely).
+  - **Stores:** a memory store, and a SQL store for SQLite, MySQL and Postgres.
+- **Screens** (`panels`):
+  - `PartnersAdmin` for the super admin: Applications, Partners, Invitations, Tiers, Agreements, Acceptances, Commission programs, Commissions, Partner payouts, Program settings, and a dashboard widget.
+  - `Agent` for the partner's own panel: My program, Agreements, Referral links, Customers (masked), Commissions, Payouts, Statement, and balance and next-tier widgets.
+
 ## [v0.1.0] - 2026-12-01
 
 Built on golaravel v1.26.1 and gofilament v1.57.0.

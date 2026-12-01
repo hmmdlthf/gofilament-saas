@@ -1,0 +1,635 @@
+// Package partners runs partner programs on top of gofilament-saas billing:
+// distributors, resellers and agents (referral partners).
+//
+// Every partner kind shares one lifecycle:
+//
+//   - Applications: open sign-up or invitation, a review queue with
+//     duplicate checks, approve (with a starting tier) or reject (with a
+//     reason and a waiting period before reapplying).
+//   - Onboarding: a checklist per kind (accept the agreement, company
+//     profile, payout account, training ...). The partner becomes active
+//     when every required step is done.
+//   - Agreements: versioned Markdown templates with variables, per kind or
+//     per partner (custom terms), and a clickwrap acceptance record that is
+//     never deleted (rendered text, SHA-256, time, IP, user agent).
+//   - Tiers: benefits (commission rate, discount, credit limit, payment
+//     terms) and criteria (revenue, customers, certification, time in the
+//     program), evaluated on a schedule: upgrades at once, downgrades after a
+//     warning, and staff can pin a tier.
+//
+// For agents it adds referral codes and links, an attribution cookie,
+// attribution at signup with self-referral checks, programs of commission
+// rules, commissions on every paid customer invoice with a hold period and
+// clawback on credit notes, manual payouts and statements, all posted to
+// golaravel's double-entry ledger.
+//
+//	m, _ := partners.New(partners.Options{Store: store, Billing: billing, Ledger: l, BaseURL: "https://app.example"})
+//	m.Routes(app.Router)                 // /r/{code}, the application form
+//	app.Router.Use(m.TrackReferrals)     // ?ref=CODE on any page
+//	// at signup: m.AttributeRequest(ctx, r, tenantID, customerEmail)
+//	// a scheduler calls m.RunDue(ctx) every few minutes
+package partners
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	// ErrNotFound is returned for a record that does not exist.
+	ErrNotFound = errors.New("partners: not found")
+	// ErrInvalid is returned for malformed input.
+	ErrInvalid = errors.New("partners: invalid")
+	// ErrConflict is returned by stores when a record changed since it was
+	// read. Manager methods retry.
+	ErrConflict = errors.New("partners: changed concurrently")
+	// ErrDuplicate is returned by stores for an id or unique key in use.
+	ErrDuplicate = errors.New("partners: already exists")
+	// ErrStatus is returned when the partner's status doesn't allow the
+	// change.
+	ErrStatus = errors.New("partners: not allowed in this status")
+	// ErrDisabled is returned when a partner kind is not enabled in Config,
+	// or a program is paused.
+	ErrDisabled = errors.New("partners: not enabled")
+	// ErrSelfReferral is returned when a partner refers itself.
+	ErrSelfReferral = errors.New("partners: self-referral")
+	// ErrInsufficient is returned for a payout larger than the balance.
+	ErrInsufficient = errors.New("partners: balance too low")
+)
+
+// Kind is a kind of partner.
+type Kind string
+
+const (
+	Distributor Kind = "distributor"
+	Reseller    Kind = "reseller"
+	Agent       Kind = "agent"
+)
+
+// Kinds are the partner kinds, in order.
+var Kinds = []Kind{Distributor, Reseller, Agent}
+
+// Label is "Distributor", "Reseller" or "Agent".
+func (k Kind) Label() string {
+	switch k {
+	case Distributor:
+		return "Distributor"
+	case Reseller:
+		return "Reseller"
+	case Agent:
+		return "Agent"
+	}
+	return string(k)
+}
+
+// Status is where a partner stands in the lifecycle.
+type Status string
+
+const (
+	Applied     Status = "applied"
+	UnderReview Status = "under_review"
+	Rejected    Status = "rejected"
+	// Onboarding: approved; working through the checklist.
+	Onboarding Status = "onboarding"
+	Active     Status = "active"
+	Suspended  Status = "suspended"
+	Terminated Status = "terminated"
+)
+
+// Partner is an organisation in a partner program.
+type Partner struct {
+	ID     string `json:"id"`
+	Kind   Kind   `json:"kind"`
+	Status Status `json:"status"`
+	// TenantID is the partner org's gofilament tenant (its partner or
+	// agent panel), set on approval by Options.ProvisionTenant or by staff.
+	TenantID string `json:"tenant_id,omitempty"`
+	Name     string `json:"name"`
+	Contact  string `json:"contact,omitempty"`
+	Email    string `json:"email"`
+	Phone    string `json:"phone,omitempty"`
+	Country  string `json:"country,omitempty"`
+	Website  string `json:"website,omitempty"`
+	TaxID    string `json:"tax_id,omitempty"`
+	Address  string `json:"address,omitempty"`
+	// Fields are the application form's other answers (expected volume,
+	// regions, uploaded document paths ...).
+	Fields map[string]string `json:"fields,omitempty"`
+	// InviteID is the invitation the partner applied with.
+	InviteID string `json:"invite_id,omitempty"`
+
+	TierID string `json:"tier_id,omitempty"`
+	// Pin keeps the partner on a tier regardless of evaluation.
+	Pin *TierPin `json:"pin,omitempty"`
+	// Misses counts consecutive reviews below the current tier's criteria
+	// (one is a warning; Settings.DowngradeAfter downgrades).
+	Misses      int          `json:"misses,omitempty"`
+	TierHistory []TierChange `json:"tier_history,omitempty"`
+	// ProgramID is the commission program of an agent (default: the
+	// default program).
+	ProgramID string `json:"program_id,omitempty"`
+	// Vars override agreement variables for this partner (negotiated
+	// terms): "commission.rate" → "25%".
+	Vars map[string]string `json:"vars,omitempty"`
+	// Steps are onboarding steps marked done, by key.
+	Steps map[string]time.Time `json:"steps,omitempty"`
+	// PayoutAccountID is the golaravel payout account (pkg/payment).
+	PayoutAccountID string `json:"payout_account_id,omitempty"`
+
+	ReviewNote   string    `json:"review_note,omitempty"`
+	RejectReason string    `json:"reject_reason,omitempty"`
+	ReapplyAfter time.Time `json:"reapply_after,omitzero"`
+	StatusReason string    `json:"status_reason,omitempty"`
+	AppliedAt    time.Time `json:"applied_at"`
+	ApprovedAt   time.Time `json:"approved_at,omitzero"`
+	ActivatedAt  time.Time `json:"activated_at,omitzero"`
+	ReviewedBy   string    `json:"reviewed_by,omitempty"`
+	Log          []LogLine `json:"log,omitempty"`
+
+	Meta      map[string]string `json:"meta,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+	Version   int               `json:"version"`
+}
+
+// LogLine is one entry in a partner's history.
+type LogLine struct {
+	At   time.Time `json:"at"`
+	By   string    `json:"by,omitempty"`
+	Text string    `json:"text"`
+}
+
+// TierPin is a manual tier override.
+type TierPin struct {
+	TierID string    `json:"tier_id"`
+	Reason string    `json:"reason"`
+	Until  time.Time `json:"until,omitzero"`
+	By     string    `json:"by,omitempty"`
+}
+
+// TierChange is one tier move in a partner's history.
+type TierChange struct {
+	From   string    `json:"from,omitempty"`
+	To     string    `json:"to"`
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason"`
+}
+
+// tierAt is the tier in effect at t: changes apply from the moment they
+// are made, never back-dated, so an invoice issued before a change earns at
+// the earlier tier.
+func (p *Partner) tierAt(t time.Time) string {
+	id := p.TierID
+	if len(p.TierHistory) > 0 {
+		id = p.TierHistory[0].To
+	}
+	for _, c := range p.TierHistory {
+		if c.At.After(t) {
+			break
+		}
+		id = c.To
+	}
+	return id
+}
+
+// Live reports whether the partner is approved and not suspended or
+// terminated.
+func (s Status) Live() bool { return s == Onboarding || s == Active }
+
+// JoinMode is how partners of a kind join.
+type JoinMode string
+
+const (
+	// JoinInvite: staff send an invitation link (the default).
+	JoinInvite JoinMode = "invite"
+	// JoinOpen: anyone can apply through the public form.
+	JoinOpen JoinMode = "open"
+	// JoinBoth: either.
+	JoinBoth JoinMode = "both"
+)
+
+// Field is an extra application form field.
+type Field struct {
+	Name     string   `json:"name"`
+	Label    string   `json:"label"`
+	Type     string   `json:"type,omitempty"` // text (default), textarea, select, url, email, number
+	Options  []string `json:"options,omitempty"`
+	Required bool     `json:"required,omitempty"`
+}
+
+// Built-in onboarding step keys. Agreement, profile, payout account and
+// first customer are checked automatically; the others are marked done.
+const (
+	StepAgreement     = "agreement"
+	StepProfile       = "profile"
+	StepPayoutAccount = "payout_account"
+	StepBilling       = "billing"
+	StepGateway       = "gateway"
+	StepTraining      = "training"
+	StepFirstCustomer = "first_customer"
+)
+
+// Step is an onboarding checklist step.
+type Step struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Required bool   `json:"required"`
+	// URL is a course or help link (training).
+	URL string `json:"url,omitempty"`
+}
+
+// Settings are what staff change at run time.
+type Settings struct {
+	// Join is how each kind joins (default invite).
+	Join map[Kind]JoinMode `json:"join,omitempty"`
+	// Paused kinds take no applications and no new attributions; existing
+	// relations and money owed are untouched.
+	Paused map[Kind]bool `json:"paused,omitempty"`
+	// ReapplyDays is how long a rejected applicant waits (default 30).
+	ReapplyDays int `json:"reapply_days,omitempty"`
+	// Fields are each kind's extra application fields.
+	Fields map[Kind][]Field `json:"fields,omitempty"`
+	// Steps are each kind's onboarding checklist (default DefaultSteps).
+	Steps map[Kind][]Step `json:"steps,omitempty"`
+	// TierReview is how often tiers are evaluated: "month" (default) or
+	// "quarter".
+	TierReview string `json:"tier_review,omitempty"`
+	// DowngradeAfter is how many consecutive reviews below the criteria
+	// downgrade a partner; the ones before are warnings. Default 2.
+	DowngradeAfter int       `json:"downgrade_after,omitempty"`
+	LastTierReview time.Time `json:"last_tier_review,omitzero"`
+	// FreeEmailDomains are not used for duplicate and self-referral checks
+	// by domain (gmail.com, ...). Default a short list of common ones.
+	FreeEmailDomains []string  `json:"free_email_domains,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	Version          int       `json:"version"`
+}
+
+// DefaultSteps are the onboarding steps of a kind when Settings has none.
+func DefaultSteps(k Kind) []Step {
+	steps := []Step{
+		{Key: StepAgreement, Label: "Accept the partner agreement", Required: true},
+		{Key: StepProfile, Label: "Company profile and tax details", Required: true},
+	}
+	switch k {
+	case Agent, Reseller:
+		steps = append(steps, Step{Key: StepPayoutAccount, Label: "Payout account", Required: true})
+	case Distributor:
+		steps = append(steps, Step{Key: StepBilling, Label: "Billing setup", Required: true})
+	}
+	return append(steps, Step{Key: StepTraining, Label: "Training", Required: false},
+		Step{Key: StepFirstCustomer, Label: "First customer or referral", Required: false})
+}
+
+// Invite is an invitation to apply.
+type Invite struct {
+	// ID is the token in the invitation link.
+	ID        string    `json:"id"`
+	Kind      Kind      `json:"kind"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name,omitempty"`
+	By        string    `json:"by,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+	UsedAt    time.Time `json:"used_at,omitzero"`
+	PartnerID string    `json:"partner_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	Version   int       `json:"version"`
+}
+
+// Agreement is one version of an agreement template.
+type Agreement struct {
+	ID   string `json:"id"`
+	Kind Kind   `json:"kind"`
+	// Key names the document: "partner" (the partner agreement, needed for
+	// onboarding), "dpa", "brand" ...
+	Key string `json:"key"`
+	// PartnerID makes it custom terms for one partner.
+	PartnerID string `json:"partner_id,omitempty"`
+	// TierID limits it to partners on a tier.
+	TierID    string `json:"tier_id,omitempty"`
+	VersionNo int    `json:"version_no"`
+	Title     string `json:"title"`
+	// Body is Markdown with {{variables}}: partner.name, partner.kind,
+	// tier.name, tier.discount, commission.rate, payment_terms, and Vars.
+	Body string            `json:"body"`
+	Vars map[string]string `json:"vars,omitempty"`
+	// Required versions must be accepted even by partners who accepted an
+	// earlier one; after Deadline they are restricted until they do.
+	Required    bool      `json:"required"`
+	Deadline    time.Time `json:"deadline,omitzero"`
+	PublishedBy string    `json:"published_by,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	Version     int       `json:"version"`
+}
+
+// Acceptance is the record of a partner accepting an agreement version.
+// It is never changed except to countersign, and never deleted.
+type Acceptance struct {
+	ID          string `json:"id"`
+	PartnerID   string `json:"partner_id"`
+	AgreementID string `json:"agreement_id"`
+	Key         string `json:"key"`
+	VersionNo   int    `json:"version_no"`
+	Title       string `json:"title"`
+	// Text is the agreement as rendered for the partner; Hash is its
+	// SHA-256 (hex).
+	Text            string    `json:"text"`
+	Hash            string    `json:"hash"`
+	UserID          string    `json:"user_id"`
+	UserName        string    `json:"user_name,omitempty"`
+	IP              string    `json:"ip,omitempty"`
+	UserAgent       string    `json:"user_agent,omitempty"`
+	AcceptedAt      time.Time `json:"accepted_at"`
+	CountersignedBy string    `json:"countersigned_by,omitempty"`
+	CountersignedAt time.Time `json:"countersigned_at,omitzero"`
+	// CopyPath is where Options.Archive stored a copy (a PDF, say).
+	CopyPath string `json:"copy_path,omitempty"`
+	Version  int    `json:"version"`
+}
+
+// Metric is a tier criterion's measure.
+type Metric string
+
+const (
+	// Revenue12M: paid revenue of the partner's customers over the trailing
+	// 12 months, in the criterion's currency.
+	Revenue12M Metric = "revenue_12m"
+	// RevenueQuarter: paid revenue of customers won in the last 3 months.
+	RevenueQuarter Metric = "new_revenue_quarter"
+	// ActiveCustomers: customers with a live subscription.
+	ActiveCustomers Metric = "active_customers"
+	// NewCustomers: customers won in the last 3 months.
+	NewCustomers Metric = "new_customers"
+	// Certified: the training step is done (Min 1).
+	Certified Metric = "certified"
+	// MonthsInProgram: whole months since activation.
+	MonthsInProgram Metric = "months_in_program"
+)
+
+// MetricLabels name the metrics.
+var MetricLabels = map[Metric]string{
+	Revenue12M: "Revenue, last 12 months", RevenueQuarter: "New revenue, last 3 months",
+	ActiveCustomers: "Active customers", NewCustomers: "New customers, last 3 months",
+	Certified: "Certification", MonthsInProgram: "Months in the program",
+}
+
+// Criterion is one tier requirement: Metric ≥ Min (minor units for
+// revenue, in Currency).
+type Criterion struct {
+	Metric   Metric `json:"metric"`
+	Min      int64  `json:"min"`
+	Currency string `json:"currency,omitempty"`
+}
+
+// Tier is a partner level with benefits and the criteria to reach it.
+type Tier struct {
+	ID   string `json:"id"`
+	Kind Kind   `json:"kind"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	// Rank orders tiers: the higher, the better. The lowest-ranked tier is
+	// where approved partners start unless staff pick another.
+	Rank int `json:"rank"`
+	// Benefits. Rates are basis points (2500 = 25%).
+	CommissionRate   int              `json:"commission_rate,omitempty"`
+	Discount         int              `json:"discount,omitempty"`
+	CreditLimit      map[string]int64 `json:"credit_limit,omitempty"`
+	PaymentTermsDays int              `json:"payment_terms_days,omitempty"`
+	FreeDeals        int              `json:"free_deals,omitempty"`
+	Support          string           `json:"support,omitempty"`
+	Badge            string           `json:"badge,omitempty"`
+	// Criteria to reach (and keep) the tier; MatchAny needs only one.
+	Criteria  []Criterion `json:"criteria,omitempty"`
+	MatchAny  bool        `json:"match_any,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	Version   int         `json:"version"`
+}
+
+// CommissionType is how a rule computes a commission.
+type CommissionType string
+
+const (
+	Percent CommissionType = "percent"
+	Flat    CommissionType = "flat"
+)
+
+// Duration is how long a referral earns.
+type Duration string
+
+const (
+	FirstPayment Duration = "first_payment"
+	// Recurring earns for Months months from the first commission.
+	Recurring Duration = "recurring"
+	Lifetime  Duration = "lifetime"
+)
+
+// Rule is a commission rule. The most specific matching rule wins: plan and
+// tier, then plan, then tier, then neither.
+type Rule struct {
+	PlanID string         `json:"plan_id,omitempty"`
+	TierID string         `json:"tier_id,omitempty"`
+	Type   CommissionType `json:"type"`
+	// Rate in basis points for Percent; 0 uses the tier's commission rate.
+	Rate int `json:"rate,omitempty"`
+	// Amount and Currency for Flat (an invoice in another currency earns
+	// nothing from the rule).
+	Amount   int64    `json:"amount,omitempty"`
+	Currency string   `json:"currency,omitempty"`
+	Duration Duration `json:"duration"`
+	Months   int      `json:"months,omitempty"`
+}
+
+// Touch picks which referral counts when a visitor clicked several.
+type Touch string
+
+const (
+	LastTouch  Touch = "last"
+	FirstTouch Touch = "first"
+)
+
+// Program is an agent commission program.
+type Program struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Default programs apply to agents with no ProgramID.
+	Default bool `json:"default"`
+	// Paused programs attribute no new customers; commissions on existing
+	// referrals continue.
+	Paused bool `json:"paused"`
+	// AttributionDays is the cookie window (default 60).
+	AttributionDays int   `json:"attribution_days,omitempty"`
+	Touch           Touch `json:"touch,omitempty"`
+	// HoldDays is the refund window before a commission is approved
+	// (default 30).
+	HoldDays int `json:"hold_days,omitempty"`
+	// Threshold is the smallest payout per currency.
+	Threshold map[string]int64 `json:"threshold,omitempty"`
+	Rules     []Rule           `json:"rules"`
+	CreatedAt time.Time        `json:"created_at"`
+	UpdatedAt time.Time        `json:"updated_at"`
+	Version   int              `json:"version"`
+}
+
+// Code is a referral code (the link is /r/{code}).
+type Code struct {
+	// ID is the code itself, lowercase.
+	ID        string    `json:"id"`
+	PartnerID string    `json:"partner_id"`
+	Label     string    `json:"label,omitempty"`
+	Active    bool      `json:"active"`
+	Clicks    int       `json:"clicks"`
+	Signups   int       `json:"signups"`
+	CreatedAt time.Time `json:"created_at"`
+	Version   int       `json:"version"`
+}
+
+// Source is how an attribution was made.
+type Source string
+
+const (
+	SourceLink   Source = "link"
+	SourceCode   Source = "code"
+	SourceManual Source = "manual"
+)
+
+// Attribution links a customer tenant to its partner of record for a
+// period. Attributions are history: a new one ends the old, never edits it.
+type Attribution struct {
+	ID          string    `json:"id"`
+	TenantID    string    `json:"tenant_id"`
+	PartnerID   string    `json:"partner_id"`
+	PartnerKind Kind      `json:"partner_kind"`
+	ProgramID   string    `json:"program_id,omitempty"`
+	Code        string    `json:"code,omitempty"`
+	Source      Source    `json:"source"`
+	StartedAt   time.Time `json:"started_at"`
+	EndedAt     time.Time `json:"ended_at,omitzero"`
+	EndReason   string    `json:"end_reason,omitempty"`
+	// Flag is set when the referral looks suspicious (same email domain as
+	// the partner); its commissions wait for staff to approve them.
+	Flag string `json:"flag,omitempty"`
+	// CustomerLabel is a privacy-safe name shown to the partner.
+	CustomerLabel string    `json:"customer_label,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	Version       int       `json:"version"`
+}
+
+// Live reports whether the attribution is current.
+func (a *Attribution) Live() bool { return a.EndedAt.IsZero() }
+
+// CommissionStatus is where a commission stands.
+type CommissionStatus string
+
+const (
+	// Pending: in the hold period (or flagged, waiting for staff).
+	Pending CommissionStatus = "pending"
+	// Approved: owed to the partner, in the payable balance.
+	Approved CommissionStatus = "approved"
+	// Voided: refunded or credited in full during the hold period, or
+	// rejected by staff.
+	Voided CommissionStatus = "voided"
+)
+
+// Reversal is part of a commission taken back (a credit note, refund or
+// chargeback). Before approval it lowers the pending amount; after, it is
+// a clawback netted against the next payout.
+type Reversal struct {
+	Ref    string    `json:"ref"`
+	Amount int64     `json:"amount"`
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason,omitempty"`
+	// Clawback is true when the commission was already approved.
+	Clawback bool `json:"clawback,omitempty"`
+}
+
+// Commission is what a partner earns on one paid customer invoice.
+type Commission struct {
+	ID            string `json:"id"`
+	PartnerID     string `json:"partner_id"`
+	TenantID      string `json:"tenant_id"`
+	AttributionID string `json:"attribution_id"`
+	ProgramID     string `json:"program_id,omitempty"`
+	TierID        string `json:"tier_id,omitempty"`
+	InvoiceID     string `json:"invoice_id"`
+	InvoiceNumber string `json:"invoice_number,omitempty"`
+	PlanID        string `json:"plan_id,omitempty"`
+	Currency      string `json:"currency"`
+	// Base is the paid amount before tax the commission is on.
+	Base int64 `json:"base"`
+	// Rate (basis points) for percent rules.
+	Rate   int              `json:"rate,omitempty"`
+	Amount int64            `json:"amount"`
+	Status CommissionStatus `json:"status"`
+	Flag   string           `json:"flag,omitempty"`
+	// Test is set when the invoice was paid in test (sandbox) mode; test
+	// commissions don't count toward tiers.
+	Test      bool       `json:"test,omitempty"`
+	Reversals []Reversal `json:"reversals,omitempty"`
+	// InvoiceDate is when the invoice was issued (for recurring rules).
+	InvoiceDate time.Time `json:"invoice_date"`
+	HoldUntil   time.Time `json:"hold_until"`
+	ApprovedAt  time.Time `json:"approved_at,omitzero"`
+	VoidReason  string    `json:"void_reason,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	Version     int       `json:"version"`
+}
+
+// Reversed is the total taken back.
+func (c *Commission) Reversed() int64 {
+	var n int64
+	for _, r := range c.Reversals {
+		n += r.Amount
+	}
+	return n
+}
+
+// Net is what the commission is worth after reversals.
+func (c *Commission) Net() int64 { return c.Amount - c.Reversed() }
+
+// Payout is money paid to a partner by hand (bank transfer, cheque). Its
+// amount comes off the partner's payable balance.
+type Payout struct {
+	ID        string    `json:"id"`
+	PartnerID string    `json:"partner_id"`
+	Amount    int64     `json:"amount"`
+	Currency  string    `json:"currency"`
+	Method    string    `json:"method"`
+	Reference string    `json:"reference,omitempty"`
+	Note      string    `json:"note,omitempty"`
+	By        string    `json:"by,omitempty"`
+	LedgerTx  string    `json:"ledger_tx,omitempty"`
+	PaidAt    time.Time `json:"paid_at"`
+	CreatedAt time.Time `json:"created_at"`
+	Version   int       `json:"version"`
+}
+
+// Event is the payload of partner events.
+type Event struct {
+	Partner     *Partner
+	From        Status
+	Reason      string
+	Commission  *Commission
+	Attribution *Attribution
+	Acceptance  *Acceptance
+	Invite      *Invite
+	// Link is set on EventInvited: the invitation link to email.
+	Link string
+}
+
+// Events fired on Options.Events. Every status change fires
+// EventPartnerUpdated and "partners.partner." + the new status.
+const (
+	EventPartnerUpdated     = "partners.partner.updated"
+	EventInvited            = "partners.invited"
+	EventTierChanged        = "partners.tier.changed"
+	EventTierWarning        = "partners.tier.warning"
+	EventAgreementAccepted  = "partners.agreement.accepted"
+	EventAttributed         = "partners.attribution.created"
+	EventAttributionEnded   = "partners.attribution.ended"
+	EventAttributionRefused = "partners.attribution.refused"
+	EventCommissionCreated  = "partners.commission.created"
+	EventCommissionApproved = "partners.commission.approved"
+	EventCommissionReversed = "partners.commission.reversed"
+	EventPayoutRecorded     = "partners.payout.recorded"
+)
