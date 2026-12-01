@@ -169,7 +169,9 @@ func myPayoutAccount(m *partners.Manager, o AgentOptions, group string) *filamen
 					return pErr(err)
 				}).SuccessMessage("Payout account saved"),
 			tables.Action[*PayoutAccountRow]("onboard").Label("Finish at the gateway").Icon("heroicon-arrow-top-right-on-square").
-				Visible(func(r *PayoutAccountRow) bool { return r.OnboardLink != "" }).URL(func(r *PayoutAccountRow) string { return r.OnboardLink }),
+				Visible(func(r *PayoutAccountRow) bool { return r.OnboardLink != "" }).URL(func(r *PayoutAccountRow) string { return r.OnboardLink }).
+				// The gateway's return route syncs the account; show it on return.
+				RefreshOnReturn(),
 			tables.Action[*PayoutAccountRow]("sync").Label("Check status").Icon("heroicon-arrow-path").
 				Visible(func(r *PayoutAccountRow) bool { return r.Gateway != "" && !r.Ready }).
 				Handle(func(ctx context.Context, r *PayoutAccountRow, _ map[string]any) error {

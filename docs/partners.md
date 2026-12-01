@@ -544,9 +544,9 @@ Staff get *Transfers* (with a badge for disputes; let a transfer go ahead, decli
 | Referral links | share links, clicks and sign-ups; add a code; turn one off (agents) |
 | Customers | referred customers with a masked name ("A*** L***"), plan and status; never their details |
 | Commissions, Payouts, Statement | their money: owed, on hold, paid, and each payout's status |
-| Payout account | set up how it is paid (gateway and details); finish at the gateway; check status |
+| Payout account | set up how it is paid (gateway and details); finish at the gateway (a new tab, or the browser in the apps; the screen reloads when they come back); check status |
 
-Widgets: what they are owed, what's on hold, customers and tier, and progress to the next tier.
+Widgets: what they are owed, what's on hold, customers and tier, progress to the next tier, and (agents) **Your referral links**: each active link with *Copy link*, *Share* (the system share sheet, with `AgentOptions.ShareMessage` as its text) and a QR code to scan, on the web and in the Flutter app. `AgentOptions.ShareText` replaces the widget's description.
 
 ---
 

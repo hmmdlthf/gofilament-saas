@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +210,16 @@ func TestPartnerScreens(t *testing.T) {
 	a.ok(t, "partner", org, "POST", "referral-codes", map[string]any{"code": "agency-news", "label": "Newsletter"})
 	if _, list := a.call(t, "partner", org, "GET", "referral-codes", nil); !strings.Contains(list, "https://app.test/r/agency-news") {
 		t.Fatalf("codes: %s", list)
+	}
+	// the dashboard's share widget: the link to copy, share or scan
+	req := httptest.NewRequest("GET", "http://example.com/partner/api/widgets", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant-ID", org)
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	if w := rec.Body.String(); !strings.Contains(w, `"type":"share"`) || !strings.Contains(w, `"url":"https://app.test/r/agency-news"`) ||
+		!strings.Contains(w, `"label":"Newsletter"`) || !strings.Contains(w, `"qr":["`) {
+		t.Fatalf("share widget: %s", w)
 	}
 
 	// a referred customer pays; the agent sees a masked name and the commission
@@ -571,6 +582,16 @@ func TestPayoutScreens(t *testing.T) {
 	}
 	if _, acct = a.call(t, "partner", p.TenantID, "GET", "partner-payout-account", nil); !strings.Contains(acct, "Ready") {
 		t.Fatalf("account: %s", acct)
+	}
+	// finishing at the gateway reloads the screen on return
+	req := httptest.NewRequest("GET", "http://example.com/partner/api/schema", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant-ID", p.TenantID)
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	if schema := rec.Body.String(); !strings.Contains(schema, `"name":"onboard","label":"Finish at the gateway"`) ||
+		!regexp.MustCompile(`"name":"onboard"[^}]*"refresh_on_return":true`).MatchString(schema) {
+		t.Fatalf("schema: %.3000s", schema)
 	}
 	// it earns 25.00, approved early
 	code, _ := m.Codes(ctx, p.ID)
