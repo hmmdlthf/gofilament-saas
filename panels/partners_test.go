@@ -69,6 +69,8 @@ func newPartnerApp(t *testing.T) *partnerApp {
 	panels.Reseller(resellerPanel, m)
 	customerPanel := filament.NewPanel("app").Path("/app").TokenValidator(user).Tenancy(tenancy())
 	panels.CustomerPartner(customerPanel, m)
+	panels.WhiteLabel(customerPanel, m)
+	panels.WhiteLabel(resellerPanel, m, panels.WhiteLabelOptions{Partners: true})
 	distPanel := filament.NewPanel("dist").Path("/dist").TokenValidator(user).Tenancy(tenancy())
 	panels.Distributor(distPanel, m)
 	app := golaravel.New()
@@ -599,5 +601,69 @@ func TestPayoutScreens(t *testing.T) {
 	}
 	if _, list := a.call(t, "partner", p.TenantID, "GET", "partner-payouts", nil); !strings.Contains(list, `"status_text":"Paid"`) {
 		t.Fatalf("payouts after paying: %s", list)
+	}
+}
+
+func TestWhiteLabelScreens(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	a.ok(t, "central", "", "POST", "partner-tiers", map[string]any{"kind": "reseller", "name": "Gold", "key": "gold", "rank": "1",
+		"discount_pct": "20", "white_label": true})
+	if tiers, _ := m.Tiers(ctx, partners.Reseller); !tiers[0].WhiteLabel {
+		t.Fatal("tier white-label not saved")
+	}
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "reseller", "key": "partner", "title": "Terms", "body": "x"})
+	inv, _, _ := m.Invite(ctx, partners.Reseller, "ops@resell.test", "Resell", "staff")
+	r, _ := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Resell", Email: "ops@resell.test", Invite: inv.ID})
+	a.ok(t, "central", "", "POST", "partner-applications/"+r.ID+"/actions/approve", nil)
+	r, _ = m.Partner(ctx, r.ID)
+	r = a.activate(t, "reseller", r, "payout_account")
+	// the reseller sets its brand
+	if code, out := a.call(t, "reseller", r.TenantID, "PUT", "partner-brand/"+r.ID, map[string]any{"name": "Resell Cloud", "primary_color": "blue"}); code == 200 ||
+		!strings.Contains(out, "hex colour") {
+		t.Fatalf("bad colour: %d %s", code, out)
+	}
+	a.ok(t, "reseller", r.TenantID, "PUT", "partner-brand/"+r.ID, map[string]any{"name": "Resell Cloud", "primary_color": "#E11D48",
+		"logo_url": "https://cdn.resell.test/logo.png", "domain": "portal.resell.test"})
+	_, view := a.call(t, "reseller", r.TenantID, "GET", "partner-brand/"+r.ID, nil)
+	if !strings.Contains(view, "_gofilament-verify.portal.resell.test") || !strings.Contains(view, "gofilament-verify=") || !strings.Contains(view, "In use") {
+		t.Fatalf("brand view: %s", view)
+	}
+	// its customer's panel shows its brand (schema, for web and Flutter)
+	a.ok(t, "reseller", r.TenantID, "POST", "partner-customers", map[string]any{"name": "Cust", "email": "boss@cust.test"})
+	schema := func(tenant string) string {
+		req := httptest.NewRequest("GET", "http://example.com/app/api/schema", nil)
+		req.Header.Set("Authorization", "Bearer t")
+		req.Header.Set("X-Tenant-ID", tenant)
+		rec := httptest.NewRecorder()
+		a.app.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if s := schema("cust-boss"); !strings.Contains(s, `"brand_name":"Resell Cloud"`) || !strings.Contains(s, "cdn.resell.test/logo.png") {
+		t.Fatalf("customer schema brand: %.400s", s)
+	}
+	if s := schema("someone-else"); strings.Contains(s, "Resell Cloud") {
+		t.Fatal("another customer sees the brand")
+	}
+	// the reseller's own panel too
+	if code, s := a.call(t, "reseller", r.TenantID, "GET", "partner-brand", nil); code != 200 || !strings.Contains(s, "Resell Cloud") {
+		t.Fatalf("own panel: %d", code)
+	}
+	// staff block it
+	a.ok(t, "central", "", "POST", "partners/"+r.ID+"/actions/block_brand", map[string]any{"reason": "trademark"})
+	if s := schema("cust-boss"); strings.Contains(s, "Resell Cloud") {
+		t.Fatal("blocked brand shown")
+	}
+	a.ok(t, "central", "", "POST", "partners/"+r.ID+"/actions/allow_brand", nil)
+	// the public boot payload (login screens) uses the verified domain
+	boot := func(host string) string {
+		req := httptest.NewRequest("GET", "http://"+host+"/app/api/boot", nil)
+		rec := httptest.NewRecorder()
+		a.app.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if strings.Contains(boot("portal.resell.test"), "Resell Cloud") {
+		t.Fatal("unverified domain branded")
 	}
 }

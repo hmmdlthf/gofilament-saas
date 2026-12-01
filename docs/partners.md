@@ -11,7 +11,8 @@ Partner programs on top of the billing core: **distributors**, **resellers** and
   - moving customers to direct billing;
   - the reseller's own prices, invoices and payment gateway;
 - **changing partner:** transfers with the customer's consent, disputes, and effective dates;
-- **delegated admin access:** a partner works in its customer's panel with an approved role, for a limited time.
+- **delegated admin access:** a partner works in its customer's panel with an approved role, for a limited time;
+- **white-label:** partners show their own brand to their customers, on their own domain, in emails and on their invoices.
 
 Money is recorded in golaravel's double-entry ledger (`pkg/ledger`). Commissions come from paid `saas` invoices.
 
@@ -39,6 +40,8 @@ m, _ := partners.New(partners.Options{
 	// signs the pay links of partner-billed resellers' invoices to their customers,
 	// and the links where partners save a card
 	LinkKey: []byte(appKey),
+	// optional: how custom domains are checked (default: the system DNS resolver)
+	LookupTXT: net.DefaultResolver.LookupTXT,
 	// the roles of the customers' panel partners may ask for
 	AccessRoles: map[string]string{"support": "Support", "billing": "Billing admin"},
 	// optional: tax on the platform's statements to a partner
@@ -60,6 +63,10 @@ panels.Distributor(distPanel, m)   // a distributor org's own panel
 // delegated access: partners open the customers' panel (which needs Roles and Sessions)
 open := panels.DelegatedAccess(appPanel, m, panels.DelegatedAccessOptions{ReturnURL: "/reseller"})
 panels.Reseller(resellerPanel, m, panels.AgentOptions{OpenCustomer: open})
+
+// white-label: partners' brands on the customers' panel and on their own panels
+panels.WhiteLabel(appPanel, m)
+panels.WhiteLabel(resellerPanel, m, panels.WhiteLabelOptions{Partners: true})
 
 // every few minutes, next to billing.RunDue:
 m.RunDue(ctx) // approves commissions whose hold ended, runs the tier review when due
@@ -96,6 +103,7 @@ Mail is sent from events, the same way as the rest of the app. The module fires 
 | `partners.prepaid.topped_up` | a prepaid partner's balance was topped up |
 | `partners.transfer.requested` / `.scheduled` / `.disputed` / `.completed` / `.declined` / `.canceled` | a change of partner (`Event.Transfer`) |
 | `partners.access.requested` / `.approved` / `.ended` | delegated access asked for, approved, or ended (declined, revoked or expired) (`Event.Access`) |
+| `partners.brand.updated` / `.domain_verified` | a partner changed its brand, or its custom domain was verified |
 | `partners.customers.at_risk` | a partner suspended for an overdue statement is still suspended after the customer grace period: move its customers (`MoveToDirect`) |
 
 ---
@@ -414,7 +422,34 @@ Delegated access follows Microsoft's GDAP.
   - API and Flutter requests send the token in `X-Delegation-Token`.
   - It needs gofilament v1.58.0 or later.
 
-## 11. Screens
+## 11. White-label
+
+Resellers and distributors can replace the platform's brand with their own (*Brand* in their panel, `SaveBrand`).
+
+- **What a brand holds:**
+  - name and tagline;
+  - logo, dark-mode logo and favicon (`https://` addresses);
+  - main and accent colours (hex);
+  - font;
+  - support email and phone;
+  - the email sender;
+  - an invoice footer;
+  - *hide "Powered by"*;
+  - a custom domain.
+- **Who may use one.** Staff decide: every partner (*Program settings → White-label*), or only partners on tiers with *Own brand* (`Tier.WhiteLabel`). Staff can *Block brand* with a reason, which partners can't lift, and *Allow* it again. A suspended or terminated partner's brand is not shown.
+- **Where it shows** (`panels.WhiteLabel`, on gofilament's `Panel.BrandUsing`, so the web pages and the Flutter client both use it):
+  - **The customers' panel:** the brand of the customer's partner of record (`BrandForTenant`). Agents never brand the product. A reseller without a brand shows its distributor's.
+  - **The partner's own panel:** `WhiteLabelOptions{Partners: true}` (`BrandForPartnerTenant`).
+  - **Its custom domain:** on any panel served there, including the login page before anyone signs in (`BrandForHost`).
+- **Custom domains** are used only once verified:
+  - Setting one gives a token. The partner adds a TXT record `_gofilament-verify.<domain>` holding it, then *Verify domain* (`VerifyDomain`).
+  - A domain belongs to one partner only.
+  - Pointing the domain at your servers (CNAME, TLS certificate) is your app's deployment work.
+- **Emails.** `EmailSender(ctx, tenantID)` gives the sender name and address for a customer's emails when its partner set one. Your mailer must be allowed to send for that domain.
+- **Invoices.** The invoices a partner issues carry its brand name, logo and invoice footer: partner-billed resellers' invoices to their customers, and distributors' statements. These are updated when the brand changes, is blocked or is allowed.
+- **Requirements:** gofilament v1.59.0 or later, which brands the web pages per request.
+
+## 12. Screens
 
 **Super admin** (`panels.PartnersAdmin`), group *Partners*:
 
@@ -479,6 +514,8 @@ A reseller's panel also has:
 
 On *Customers* it also gets *Ask for access* and *Open their panel*.
 
+Resellers and distributors also get *Brand*: their brand, the TXT record to add for their domain, and *Verify domain*. Staff can *Block brand* and *Allow brand* on a partner, set a tier's *Own brand*, and turn on white-label for everyone in settings.
+
 Staff get *Transfers* (with a badge for disputes; let a transfer go ahead, decline it, move now, cancel), *Delegated access* (revoke), and *Move all customers* on a reseller.
 
 **An agent's own panel** (`panels.Agent`): a tenant panel whose tenant is the partner org (`Partner.TenantID`), or set `AgentOptions.PartnerOf`. Each screen shows only that partner's records:
@@ -496,11 +533,11 @@ Widgets: what they are owed, what's on hold, customers and tier, and progress to
 
 ---
 
-## 12. Storage
+## 13. Storage
 
 `partners.Store` keeps every record as a JSON document with a few indexed lookup columns, in one table (`partner_docs`, with an optional prefix) on SQLite, MySQL or Postgres (`NewSQLStore`). `NewMemoryStore` is for tests. Updates are optimistic (a version per record), and every manager method retries on conflicts.
 
-## 13. Not in this release
+## 14. Not in this release
 
 Each of these is either for the app to do or comes in a later phase:
 
@@ -509,4 +546,5 @@ Each of these is either for the app to do or comes in a later phase:
 - **Document uploads** on the application form.
 - **EU VAT number (VIES) validation.**
 - **Prices a platform-billed reseller may set within limits:** later.
-- **White-label:** phase 7.
+- **Logo uploads:** brands take image addresses for now.
+- **Serving custom domains:** DNS, TLS and routing are your deployment's job.

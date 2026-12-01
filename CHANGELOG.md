@@ -2,6 +2,23 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **White-label** (`partners`, phase 7):
+  - **Brands:** partner brands (`SaveBrand`, validated): name, logos, favicon, colours, font, support contacts, email sender, invoice footer, custom domain.
+  - **Who may brand:** every partner (`Settings.WhiteLabelForAll`) or tiers with `Tier.WhiteLabel`. Staff can block a brand (`BlockBrand`), and suspended partners lose theirs.
+  - **Custom domains:** verified by a DNS TXT record (`VerifyDomain`, `DomainRecord`, `Options.LookupTXT`), one partner per domain.
+  - **Resolution:** `BrandForTenant` (the customer's partner, or that partner's distributor; never agents), `BrandForPartnerTenant` and `BrandForHost` (cached).
+  - **Emails and invoices:** `EmailSender` for customers' emails. Partners' invoice issuers carry their brand name, logo and footer.
+- **Screens:**
+  - `panels.WhiteLabel` brands any panel (web and Flutter) by host, then tenant.
+  - Resellers and distributors get *Brand*, with domain verification.
+  - Staff get *Block brand* and *Allow brand*, the tier's *Own brand*, and the white-label-for-everyone setting.
+
+### Changed
+- Requires gofilament v1.59.0 (web pages use the per-request brand).
+
 ## [v0.6.0] - 2026-12-01
 
 ### Added

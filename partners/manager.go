@@ -77,6 +77,9 @@ type Options struct {
 	// CardGatewayID is the gateway partners save cards with; default
 	// billing's gateway.
 	CardGatewayID string
+	// LookupTXT reads a domain's TXT records for VerifyDomain; default the
+	// system resolver.
+	LookupTXT func(ctx context.Context, name string) ([]string, error)
 	// LinkKey signs the pay links of resellers' invoices to their
 	// customers (CustomerPayLink).
 	LinkKey []byte
@@ -109,6 +112,8 @@ type Manager struct {
 	statementTax      func(ctx context.Context, buyer *Partner) *invoice.Tax
 	cardGateway       string
 	accessRoles       map[string]string
+	lookupTXT         func(ctx context.Context, name string) ([]string, error)
+	hosts             *hostCache
 	now               func() time.Time
 	log               *slog.Logger
 }
@@ -126,7 +131,7 @@ func New(opts Options) (*Manager, error) {
 		baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(payment.Pick(opts.Prefix, "/partners"), "/"),
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
 		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, customerTax: opts.CustomerTax, statementTax: opts.StatementTax,
-		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
+		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, lookupTXT: opts.LookupTXT, hosts: &hostCache{}, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour
 	}
