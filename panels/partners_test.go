@@ -1,10 +1,16 @@
 package panels_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"github.com/golaravel/golaravel/pkg/storage"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -665,5 +671,73 @@ func TestWhiteLabelScreens(t *testing.T) {
 	}
 	if strings.Contains(boot("portal.resell.test"), "Resell Cloud") {
 		t.Fatal("unverified domain branded")
+	}
+}
+
+func TestBrandLogoUpload(t *testing.T) {
+	dir := t.TempDir()
+	drv, err := storage.NewLocalDriver(dir, "/storage/public")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv.SetVisibility(storage.VisibilityPublic)
+	storage.RegisterDisk("public", drv)
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	a.ok(t, "central", "", "PUT", "partner-settings/settings", map[string]any{"white_label_for_all": true})
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "reseller", "key": "partner", "title": "Terms", "body": "x"})
+	inv, _, _ := m.Invite(ctx, partners.Reseller, "ops@logo.test", "Logo Co", "staff")
+	r, _ := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Logo Co", Email: "ops@logo.test", Invite: inv.ID})
+	a.ok(t, "central", "", "POST", "partner-applications/"+r.ID+"/actions/approve", nil)
+	r, _ = m.Partner(ctx, r.ID)
+	r = a.activate(t, "reseller", r, "payout_account")
+
+	upload := func(field, name string, content []byte) (int, string) {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		fw, _ := w.CreateFormFile("file", name)
+		_, _ = fw.Write(content)
+		_ = w.Close()
+		req := httptest.NewRequest("POST", "http://example.com/reseller/api/resources/partner-brand/uploads?field="+field, &body)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer t")
+		req.Header.Set("X-Tenant-ID", r.TenantID)
+		rec := httptest.NewRecorder()
+		a.app.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, fmt.Sprint(out["value"])
+	}
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
+	if code, _ := upload("logo_file", "evil.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)); code != 422 {
+		t.Fatalf("an SVG logo (scripts on our origin) accepted: %d", code)
+	}
+	code, value := upload("logo_file", "logo.png", png)
+	if code != 201 || !strings.HasPrefix(value, "tmp:") {
+		t.Fatalf("upload: %d %s", code, value)
+	}
+	a.ok(t, "reseller", r.TenantID, "PUT", "partner-brand/"+r.ID, map[string]any{"name": "Logo Cloud", "logo_file": value})
+	r, _ = m.Partner(ctx, r.ID)
+	if r.Brand == nil || !strings.HasPrefix(r.Brand.LogoPath, "partner-brands/") || r.Brand.LogoURL != "" {
+		t.Fatalf("stored %+v", r.Brand)
+	}
+	if _, err := os.Stat(filepath.Join(dir, r.Brand.LogoPath)); err != nil {
+		t.Fatalf("file not moved into place: %v", err)
+	}
+	// its customers see the uploaded logo
+	a.ok(t, "reseller", r.TenantID, "POST", "partner-customers", map[string]any{"name": "Cust", "email": "boss@logo-cust.test"})
+	req := httptest.NewRequest("GET", "http://example.com/app/api/schema", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant-ID", "cust-boss")
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "/storage/public/"+r.Brand.LogoPath) {
+		t.Fatalf("customer schema: %.300s", rec.Body.String())
+	}
+	// an address wins over the upload
+	a.ok(t, "reseller", r.TenantID, "PUT", "partner-brand/"+r.ID, map[string]any{"logo_url": "https://cdn.logo.test/l.png"})
+	if _, b := m.BrandForTenant(ctx, "cust-boss"); b == nil || b.LogoURL != "https://cdn.logo.test/l.png" {
+		t.Fatalf("address: %+v", b)
 	}
 }

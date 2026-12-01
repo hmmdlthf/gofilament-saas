@@ -2,6 +2,7 @@ package panels
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/golaravel/gofilament-saas/partners"
@@ -61,17 +62,26 @@ type BrandRow struct {
 	State      string `json:"state"`
 	DomainText string `json:"domain_text"`
 	TXTName    string `json:"txt_name"`
+	CNAME      string `json:"cname"`
+	// the upload fields, filled with the stored paths
+	LogoFile     string `json:"logo_file,omitempty"`
+	LogoDarkFile string `json:"logo_dark_file,omitempty"`
+	FaviconFile  string `json:"favicon_file,omitempty"`
 }
 
 func brandRow(ctx context.Context, m *partners.Manager, p *partners.Partner) *BrandRow {
 	r := &BrandRow{ID: p.ID, State: "In use"}
 	if p.Brand != nil {
 		r.Brand = *p.Brand
+		r.LogoFile, r.LogoDarkFile, r.FaviconFile = p.Brand.LogoPath, p.Brand.LogoDarkPath, p.Brand.FaviconPath
 	}
 	if ok, why := m.WhiteLabelAllowed(ctx, p); !ok {
 		r.State = "Not shown: " + why
 	} else if r.Name == "" {
 		r.State = "Not set: the platform's brand is shown"
+	}
+	if t := m.DomainTarget(); r.Domain != "" && t != "" {
+		r.CNAME = r.Domain + " CNAME " + t
 	}
 	switch {
 	case r.Domain == "":
@@ -79,6 +89,10 @@ func brandRow(ctx context.Context, m *partners.Manager, p *partners.Partner) *Br
 	case r.DomainVerifiedAt.IsZero():
 		r.DomainText = "Waiting for the DNS record"
 		r.TXTName = partners.DomainRecord(r.Domain)
+	case r.DomainError != "":
+		r.DomainText = "Verified; our servers couldn't take it on yet (we retry every hour): " + r.DomainError
+	case !r.DomainServedAt.IsZero():
+		r.DomainText = "Live since " + day(r.DomainServedAt) + ". The certificate is issued on the first visit."
 	default:
 		r.DomainText = "Verified " + day(r.DomainVerifiedAt)
 	}
@@ -113,6 +127,19 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 			tables.TextColumn[*BrandRow]("domain_text").Label(""),
 		).Actions(
 			tables.ViewAction[*BrandRow](), tables.EditAction[*BrandRow](),
+			tables.Action[*BrandRow]("serve").Label("Try again").Icon("heroicon-arrow-path").
+				Visible(func(r *BrandRow) bool { return r.DomainError != "" }).
+				Handle(func(ctx context.Context, r *BrandRow, _ map[string]any) error {
+					p, err := mine(ctx)
+					if err != nil {
+						return err
+					}
+					p, err = m.ServeDomain(ctx, p.ID)
+					if err == nil && p.Brand != nil && p.Brand.DomainError != "" {
+						return errors.New(p.Brand.DomainError)
+					}
+					return pErr(err)
+				}).SuccessMessage("Your domain is live"),
 			tables.Action[*BrandRow]("verify").Label("Verify domain").Icon("heroicon-check-badge").
 				Visible(func(r *BrandRow) bool { return r.Domain != "" && r.DomainVerifiedAt.IsZero() }).
 				Handle(func(ctx context.Context, r *BrandRow, _ map[string]any) error {
@@ -131,9 +158,15 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 				Columns(2).Schema(
 				forms.TextInput("name").Label("Brand name").Required(),
 				forms.TextInput("tagline").Label("Tagline"),
-				forms.TextInput("logo_url").Label("Logo address").HelperText("https://…, about 160×32"),
-				forms.TextInput("logo_dark_url").Label("Logo for dark mode"),
-				forms.TextInput("favicon_url").Label("Favicon address"),
+				forms.ImageUpload("logo_file").Label("Logo").Disk(m.BrandDisk()).Directory("partner-brands").MaxSize(1024).
+					AcceptedFileTypes("image/png", "image/jpeg", "image/webp").HelperText("Upload one, about 160×32, or give an address below."),
+				forms.TextInput("logo_url").Label("…or logo address").HelperText("https://…; used instead of the upload."),
+				forms.ImageUpload("logo_dark_file").Label("Logo for dark mode").Disk(m.BrandDisk()).Directory("partner-brands").MaxSize(1024).
+					AcceptedFileTypes("image/png", "image/jpeg", "image/webp"),
+				forms.TextInput("logo_dark_url").Label("…or dark logo address"),
+				forms.ImageUpload("favicon_file").Label("Favicon").Disk(m.BrandDisk()).Directory("partner-brands").MaxSize(256).
+					AcceptedFileTypes("image/png", "image/x-icon", "image/vnd.microsoft.icon"),
+				forms.TextInput("favicon_url").Label("…or favicon address"),
 				forms.TextInput("font_family").Label("Font").HelperText("A Google Font name, e.g. Inter"),
 				forms.TextInput("primary_color").Label("Main colour").HelperText("e.g. #4F46E5"),
 				forms.TextInput("accent_color").Label("Accent colour"),
@@ -148,7 +181,7 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 			),
 			forms.Section("Invoices and domain").Columns(2).Schema(
 				help(forms.Textarea("invoice_footer").Label("Invoice footer"), "Bank details, legal text."),
-				forms.TextInput("domain").Label("Custom domain").HelperText("e.g. portal.yourcompany.com, pointed at our servers (CNAME)."),
+				forms.TextInput("domain").Label("Custom domain").HelperText(customDomainHelp(m)),
 			),
 		)
 	})
@@ -161,6 +194,7 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 			),
 			infolists.Section("Custom domain: add this TXT record at your DNS provider, then Verify domain").Columns(3).Schema(
 				infolists.TextEntry("domain").Label("Domain"), infolists.TextEntry("domain_text").Label("State"),
+				infolists.TextEntry("cname").Label("Point it at us (CNAME)").Copyable(),
 				infolists.TextEntry("txt_name").Label("TXT record name").Copyable(), infolists.TextEntry("domain_token").Label("TXT value").Copyable(),
 			),
 		)
@@ -184,6 +218,11 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 		}
 		if v, ok := data["hide_powered_by"]; ok {
 			b.HidePoweredBy = truthy(v)
+		}
+		for key, dst := range map[string]*string{"logo_file": &b.LogoPath, "logo_dark_file": &b.LogoDarkPath, "favicon_file": &b.FaviconPath} {
+			if v, ok := data[key]; ok {
+				*dst = firstFile(v)
+			}
 		}
 		if _, err := m.SaveBrand(ctx.GoContext(), p.ID, b, actor(ctx.GoContext())); err != nil {
 			return pFieldErr("name", err)
@@ -225,4 +264,29 @@ func brandActions(m *partners.Manager) []*tables.TableAction[*PartnerRow] {
 				return pErr(err)
 			}).SuccessMessage("Brand allowed"),
 	}
+}
+
+// firstFile is an upload field's stored path (a string, or the first of a
+// list).
+func firstFile(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		if len(x) > 0 {
+			return str(x[0])
+		}
+	case []string:
+		if len(x) > 0 {
+			return x[0]
+		}
+	}
+	return ""
+}
+
+func customDomainHelp(m *partners.Manager) string {
+	if t := m.DomainTarget(); t != "" {
+		return "e.g. portal.yourcompany.com. Add a CNAME record pointing it at " + t + ", then verify it below."
+	}
+	return "e.g. portal.yourcompany.com, pointed at our servers, then verified below."
 }

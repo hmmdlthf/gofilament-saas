@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/golaravel/golaravel/pkg/storage"
 )
 
 // White-label (phase 7): a partner's brand replaces the platform's
@@ -55,6 +57,11 @@ func (m *Manager) SaveBrand(ctx context.Context, partnerID string, b Brand, by s
 			return nil, err
 		}
 	}
+	for _, p := range []string{b.LogoPath, b.LogoDarkPath, b.FaviconPath} {
+		if strings.Contains(p, "..") || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\"<>") {
+			return nil, fmt.Errorf("%w: an uploaded image path", ErrInvalid)
+		}
+	}
 	for _, e := range []string{b.SupportEmail, b.EmailFromAddress} {
 		if e != "" {
 			if _, err := mail.ParseAddress(e); err != nil {
@@ -68,15 +75,22 @@ func (m *Manager) SaveBrand(ctx context.Context, partnerID string, b Brand, by s
 	if b.Domain != "" && !hostname.MatchString(b.Domain) {
 		return nil, fmt.Errorf("%w: %q is not a domain name", ErrInvalid, b.Domain)
 	}
+	oldServed := ""
 	p, err := change[Partner](ctx, m, kindPartner, partnerID, func(p *Partner) error {
 		prev := p.Brand
 		if prev == nil {
 			prev = &Brand{}
 		}
+		oldServed = ""
 		b.Blocked, b.BlockReason = prev.Blocked, prev.BlockReason
 		b.DomainToken, b.DomainVerifiedAt = prev.DomainToken, prev.DomainVerifiedAt
+		b.DomainServedAt, b.DomainError, b.DomainTriedAt = prev.DomainServedAt, prev.DomainError, prev.DomainTriedAt
 		if b.Domain != prev.Domain {
+			if !prev.DomainServedAt.IsZero() {
+				oldServed = prev.Domain
+			}
 			b.DomainToken, b.DomainVerifiedAt = "", time.Time{}
+			b.DomainServedAt, b.DomainError, b.DomainTriedAt = time.Time{}, "", time.Time{}
 			if b.Domain != "" {
 				b.DomainToken = "gofilament-verify=" + randCode(24)
 			}
@@ -90,6 +104,7 @@ func (m *Manager) SaveBrand(ctx context.Context, partnerID string, b Brand, by s
 		return nil, err
 	}
 	m.hosts.clear()
+	m.unserveDomain(ctx, p, oldServed)
 	if err := m.brandIssuer(ctx, p); err != nil {
 		return nil, err
 	}
@@ -171,7 +186,8 @@ func (m *Manager) VerifyDomain(ctx context.Context, partnerID string) (*Partner,
 	}
 	m.hosts.clear()
 	m.dispatch(EventDomainVerified, Event{Partner: p})
-	return p, nil
+	// have the hosting serve it (route and certificate)
+	return m.ServeDomain(ctx, p.ID)
 }
 
 // WhiteLabelAllowed says whether a partner may use its brand now, and why
@@ -192,12 +208,36 @@ func (m *Manager) WhiteLabelAllowed(ctx context.Context, p *Partner) (bool, stri
 	return false, "your tier doesn't include your own brand"
 }
 
+// resolved is a copy of b whose image addresses come from its uploaded
+// files where no address is set.
+func (m *Manager) resolved(b *Brand) *Brand {
+	c := *b
+	disk := storage.Disk(m.brandDisk)
+	for _, f := range []struct {
+		url  *string
+		path string
+	}{{&c.LogoURL, c.LogoPath}, {&c.LogoDarkURL, c.LogoDarkPath}, {&c.FaviconURL, c.FaviconPath}} {
+		if *f.url == "" && f.path != "" && disk != nil {
+			*f.url = disk.URL(f.path)
+		}
+	}
+	return &c
+}
+
+// absolute makes a brand image address absolute (for invoices and emails).
+func (m *Manager) absolute(u string) string {
+	if strings.HasPrefix(u, "/") && !strings.HasPrefix(u, "//") {
+		return m.baseURL + u
+	}
+	return u
+}
+
 // brandOf is the brand a partner shows: its own, else its distributor's.
 func (m *Manager) brandOf(ctx context.Context, p *Partner) (*Partner, *Brand) {
 	for range 2 {
 		if p.Brand != nil && p.Brand.Name != "" {
 			if ok, _ := m.WhiteLabelAllowed(ctx, p); ok {
-				return p, p.Brand
+				return p, m.resolved(p.Brand)
 			}
 		}
 		if p.ParentID == "" {
@@ -272,7 +312,7 @@ func (m *Manager) BrandForHost(ctx context.Context, host string) (*Partner, *Bra
 	if ok, _ := m.WhiteLabelAllowed(ctx, p); !ok {
 		return nil, nil
 	}
-	return p, p.Brand
+	return p, m.resolved(p.Brand)
 }
 
 // EmailSender is who the app's emails to a customer come from: its
@@ -298,7 +338,7 @@ func (m *Manager) brandIssuer(ctx context.Context, p *Partner) error {
 	}
 	name, logo, footer := p.Name, "", ""
 	if _, b := m.brandOf(ctx, p); b != nil {
-		name, logo, footer = payPick(b.Name, p.Name), b.LogoURL, b.InvoiceFooter
+		name, logo, footer = payPick(b.Name, p.Name), m.absolute(b.LogoURL), b.InvoiceFooter
 	}
 	if iss.Name == name && iss.LogoURL == logo && iss.Footer == footer {
 		return nil

@@ -932,11 +932,16 @@ func (g *AccessGrant) Live(t time.Time) bool {
 // panel, emails and the partner's own invoices) and in its own panel, on
 // its verified custom domain or by tenant.
 type Brand struct {
-	Name         string `json:"name"`
-	Tagline      string `json:"tagline,omitempty"`
+	Name    string `json:"name"`
+	Tagline string `json:"tagline,omitempty"`
+	// Images are an address (LogoURL ...) or a file uploaded to the brand
+	// disk (LogoPath ...; Options.BrandDisk); an address wins.
 	LogoURL      string `json:"logo_url,omitempty"`
 	LogoDarkURL  string `json:"logo_dark_url,omitempty"`
 	FaviconURL   string `json:"favicon_url,omitempty"`
+	LogoPath     string `json:"logo_path,omitempty"`
+	LogoDarkPath string `json:"logo_dark_path,omitempty"`
+	FaviconPath  string `json:"favicon_path,omitempty"`
 	PrimaryColor string `json:"primary_color,omitempty"`
 	AccentColor  string `json:"accent_color,omitempty"`
 	FontFamily   string `json:"font_family,omitempty"`
@@ -954,6 +959,11 @@ type Brand struct {
 	Domain           string    `json:"domain,omitempty"`
 	DomainToken      string    `json:"domain_token,omitempty"`
 	DomainVerifiedAt time.Time `json:"domain_verified_at,omitzero"`
+	// DomainServedAt is when the hosting (Options.Domains) started serving
+	// the domain; DomainError why it couldn't, retried by RunDue.
+	DomainServedAt time.Time `json:"domain_served_at,omitzero"`
+	DomainError    string    `json:"domain_error,omitempty"`
+	DomainTriedAt  time.Time `json:"domain_tried_at,omitzero"`
 	// Blocked is set by staff (a brand that breaks the rules); BlockReason
 	// says why.
 	Blocked     bool      `json:"blocked,omitempty"`

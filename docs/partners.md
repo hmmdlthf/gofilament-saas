@@ -42,6 +42,10 @@ m, _ := partners.New(partners.Options{
 	LinkKey: []byte(appKey),
 	// optional: how custom domains are checked (default: the system DNS resolver)
 	LookupTXT: net.DefaultResolver.LookupTXT,
+	// serve partners' verified domains on your hosting: Goplesk aliases with the app's domain token
+	Domains:      partners.GopleskDomains{BaseURL: "https://cp.example.com:8443", App: "saas", Token: os.Getenv("GOPLESK_DOMAIN_TOKEN")},
+	DomainTarget: "app.example.com", // what partners point a CNAME at (default: BaseURL's host)
+	BrandDisk:    "public",          // the golaravel storage disk brand images are uploaded to
 	// the roles of the customers' panel partners may ask for
 	AccessRoles: map[string]string{"support": "Support", "billing": "Billing admin"},
 	// optional: tax on the platform's statements to a partner
@@ -428,7 +432,7 @@ Resellers and distributors can replace the platform's brand with their own (*Bra
 
 - **What a brand holds:**
   - name and tagline;
-  - logo, dark-mode logo and favicon (`https://` addresses);
+  - logo, dark-mode logo and favicon: each either uploaded or given as an `https://` address (the address wins when both are set);
   - main and accent colours (hex);
   - font;
   - support email and phone;
@@ -441,10 +445,23 @@ Resellers and distributors can replace the platform's brand with their own (*Bra
   - **The customers' panel:** the brand of the customer's partner of record (`BrandForTenant`). Agents never brand the product. A reseller without a brand shows its distributor's.
   - **The partner's own panel:** `WhiteLabelOptions{Partners: true}` (`BrandForPartnerTenant`).
   - **Its custom domain:** on any panel served there, including the login page before anyone signs in (`BrandForHost`).
+- **Uploaded images:**
+  - Logos and favicons are uploaded through gofilament's upload fields onto a golaravel storage disk (`Options.BrandDisk`, default `public`; local or S3). The upload base is golaravel's `pkg/storage`.
+  - Logos take PNG, JPEG or WebP up to 1 MB; favicons PNG or ICO up to 256 KB.
+  - SVG is refused, because a stored SVG can run scripts on the app's own domain.
+  - The brand keeps the stored path (`LogoPath` ...) and resolves it to the disk's URL. On invoices the URL is made absolute with `BaseURL`.
 - **Custom domains** are used only once verified:
   - Setting one gives a token. The partner adds a TXT record `_gofilament-verify.<domain>` holding it, then *Verify domain* (`VerifyDomain`).
   - A domain belongs to one partner only.
-  - Pointing the domain at your servers (CNAME, TLS certificate) is your app's deployment work.
+  - The *Brand* screen shows the CNAME to create: the domain pointing at `DomainTarget`.
+- **Serving custom domains** (`Options.Domains`, a `DomainProvisioner`):
+  - Once a domain is verified, the module asks the hosting to serve it (`ServeDomain`):
+    - `partners.GopleskDomains` adds it as an alias of the app on Goplesk (v1.6.0 or later);
+    - Goplesk routes it to the app, and gets it a Let's Encrypt certificate at the first visit, once its DNS reaches the server.
+  - Goplesk is called with the app's **domain token**, which can only manage that app's domains. Create it once with `POST /api/v1/apps/<app>/domain-token`.
+  - A failure is shown on the *Brand* screen, retried every hour by `RunDue`, and can be retried with *Try again*.
+  - Changing the domain stops serving the old one, and so does terminating the partner.
+  - Without `Domains`, routing the domain is up to your deployment.
 - **Emails.** `EmailSender(ctx, tenantID)` gives the sender name and address for a customer's emails when its partner set one. Your mailer must be allowed to send for that domain.
 - **Invoices.** The invoices a partner issues carry its brand name, logo and invoice footer: partner-billed resellers' invoices to their customers, and distributors' statements. These are updated when the brand changes, is blocked or is allowed.
 - **Requirements:** gofilament v1.59.0 or later, which brands the web pages per request.
@@ -514,7 +531,7 @@ A reseller's panel also has:
 
 On *Customers* it also gets *Ask for access* and *Open their panel*.
 
-Resellers and distributors also get *Brand*: their brand, the TXT record to add for their domain, and *Verify domain*. Staff can *Block brand* and *Allow brand* on a partner, set a tier's *Own brand*, and turn on white-label for everyone in settings.
+Resellers and distributors also get *Brand*: their brand (with logo and favicon uploads), the CNAME and TXT records to add for their domain, *Verify domain*, the serving state, and *Try again*. Staff can *Block brand* and *Allow brand* on a partner, set a tier's *Own brand*, and turn on white-label for everyone in settings.
 
 Staff get *Transfers* (with a badge for disputes; let a transfer go ahead, decline it, move now, cancel), *Delegated access* (revoke), and *Move all customers* on a reseller.
 
@@ -546,5 +563,3 @@ Each of these is either for the app to do or comes in a later phase:
 - **Document uploads** on the application form.
 - **EU VAT number (VIES) validation.**
 - **Prices a platform-billed reseller may set within limits:** later.
-- **Logo uploads:** brands take image addresses for now.
-- **Serving custom domains:** DNS, TLS and routing are your deployment's job.
