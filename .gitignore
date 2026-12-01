@@ -2,3 +2,5 @@
 *.out
 /bin/
 .claude/
+go.work
+go.work.sum

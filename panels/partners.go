@@ -38,7 +38,10 @@ type PartnerAdminResources struct {
 	// PriceLists and Statements are there when resellers or distributors are.
 	PriceLists *filament.BaseResource[*PriceListRow]
 	Statements *filament.BaseResource[*StatementRowView]
-	Dashboard  *widgets.StatsOverviewWidget
+	// Transfers and Access are there with resellers.
+	Transfers *filament.BaseResource[*TransferRow]
+	Access    *filament.BaseResource[*AccessRow]
+	Dashboard *widgets.StatsOverviewWidget
 }
 
 // PartnersAdmin adds the partner program screens to the super admin panel:
@@ -62,6 +65,10 @@ func PartnersAdmin(p *filament.Panel, m *partners.Manager) PartnerAdminResources
 		r.Statements = statementsResource(m, "partner-statements", "Partner statements", PartnersGroup, 10,
 			func(*filament.Context) (partners.StatementQuery, bool) { return partners.StatementQuery{}, true }, true)
 		p.Resource(r.PriceLists).Resource(r.Statements)
+	}
+	if m.Enabled(partners.Reseller) {
+		r.Transfers, r.Access = transfersResource(m), accessResource(m)
+		p.Resource(r.Transfers).Resource(r.Access)
 	}
 	p.Widgets(r.Dashboard)
 	return r
@@ -531,6 +538,7 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 					}
 					return pErr(m.RecordTopUp(ctx, p.ID, amount, cur, str(data["reference"]), actor(ctx)))
 				}).SuccessMessage("Added to the prepaid balance"),
+			moveAllAction(m),
 			tables.Action[*PartnerRow]("direct").Label("Move customers to direct billing").Icon("heroicon-arrow-right-circle").Color("danger").
 				Visible(func(p *PartnerRow) bool { return p.Kind == partners.Reseller }).
 				RequiresConfirmation().
@@ -1536,6 +1544,8 @@ type SettingsRow struct {
 	HoldDays       int    `json:"reseller_hold_days"`
 	PartnerGrace   int    `json:"partner_grace_days"`
 	CustomerGrace  int    `json:"customer_grace_days"`
+	Immediate      bool   `json:"allow_immediate_transfers"`
+	MaxAccessDays  int    `json:"max_access_days"`
 	LastReview     string `json:"last_review"`
 	FieldsJSON     string `json:"fields_json"`
 	StepsJSON      string `json:"steps_json"`
@@ -1558,7 +1568,7 @@ func (s *SettingsRow) MarshalJSON() ([]byte, error) {
 func settingsRow(m *partners.Manager, s *partners.Settings) *SettingsRow {
 	r := &SettingsRow{ID: "settings", ReapplyDays: s.ReapplyDays, TierReview: s.TierReview, DowngradeAfter: s.DowngradeAfter,
 		LastReview: day(s.LastTierReview), PerKind: map[string]any{}, HoldDays: s.ResellerHoldDays, PartnerGrace: s.PartnerGraceDays,
-		CustomerGrace: s.CustomerGraceDays}
+		CustomerGrace: s.CustomerGraceDays, Immediate: s.AllowImmediateTransfers, MaxAccessDays: s.MaxAccessDays}
 	var sum []string
 	for _, k := range m.EnabledKinds() {
 		r.PerKind["join_"+string(k)] = string(s.JoinMode(k))
@@ -1617,6 +1627,10 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 				forms.TextInput("partner_grace_days").Label("Suspend after a statement is overdue by (days)").Numeric().HelperText("Default 7."),
 				forms.TextInput("customer_grace_days").Label("Then flag its customers after (days)").Numeric().HelperText("Default 14."),
 			),
+			forms.Section("Transfers and access").Columns(2).Schema(
+				forms.Toggle("allow_immediate_transfers").Label("Customers and partners may ask for an immediate change of partner"),
+				forms.TextInput("max_access_days").Label("Longest delegated access (days)").Numeric().HelperText("Default 90."),
+			),
 			forms.Section("Advanced").Columns(2).Schema(
 				help(forms.Textarea("fields_json").Label("Extra application fields (JSON)"), `{"reseller": [{"name": "regions", "label": "Regions you cover", "required": true}]}`),
 				help(forms.Textarea("steps_json").Label("Onboarding steps (JSON)"), `{"agent": [{"key": "agreement", "label": "Accept the agreement", "required": true}]}. Blank: the defaults.`),
@@ -1650,6 +1664,8 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 			s.ResellerHoldDays, _ = strconv.Atoi(str(data["reseller_hold_days"]))
 			s.PartnerGraceDays, _ = strconv.Atoi(str(data["partner_grace_days"]))
 			s.CustomerGraceDays, _ = strconv.Atoi(str(data["customer_grace_days"]))
+			s.AllowImmediateTransfers = truthy(data["allow_immediate_transfers"])
+			s.MaxAccessDays, _ = strconv.Atoi(str(data["max_access_days"]))
 			s.Fields, s.Steps = fields, steps
 			return nil
 		})

@@ -9,7 +9,9 @@ Partner programs on top of the billing core: **distributors**, **resellers** and
   - price lists and partner cost;
   - monthly consolidated statements, credit limits, and suspension when a statement is overdue;
   - moving customers to direct billing;
-  - the reseller's own prices, invoices and payment gateway.
+  - the reseller's own prices, invoices and payment gateway;
+- **changing partner:** transfers with the customer's consent, disputes, and effective dates;
+- **delegated admin access:** a partner works in its customer's panel with an approved role, for a limited time.
 
 Money is recorded in golaravel's double-entry ledger (`pkg/ledger`). Commissions come from paid `saas` invoices.
 
@@ -37,6 +39,8 @@ m, _ := partners.New(partners.Options{
 	// signs the pay links of partner-billed resellers' invoices to their customers,
 	// and the links where partners save a card
 	LinkKey: []byte(appKey),
+	// the roles of the customers' panel partners may ask for
+	AccessRoles: map[string]string{"support": "Support", "billing": "Billing admin"},
 	// optional: tax on the platform's statements to a partner
 	StatementTax: func(ctx context.Context, buyer *partners.Partner) *invoice.Tax { return vatFor(buyer.Country) },
 	// optional: tax on a reseller's invoice to its customer (default: the reseller's own Partner.Tax)
@@ -52,6 +56,10 @@ panels.Agent(agentPanel, m)        // an agent org's own panel (a tenant panel)
 panels.Reseller(resellerPanel, m)  // a reseller org's own panel
 panels.CustomerPartner(appPanel, m) // "Your partner" in the customers' panel: accept or decline resellers
 panels.Distributor(distPanel, m)   // a distributor org's own panel
+
+// delegated access: partners open the customers' panel (which needs Roles and Sessions)
+open := panels.DelegatedAccess(appPanel, m, panels.DelegatedAccessOptions{ReturnURL: "/reseller"})
+panels.Reseller(resellerPanel, m, panels.AgentOptions{OpenCustomer: open})
 
 // every few minutes, next to billing.RunDue:
 m.RunDue(ctx) // approves commissions whose hold ended, runs the tier review when due
@@ -84,6 +92,8 @@ Mail is sent from events, the same way as the rest of the app. The module fires 
 | `partners.card.saved` | a partner saved a card for its statements |
 | `partners.statement.charge_failed` | charging a statement to the partner's card failed (`Event.Reason`) |
 | `partners.prepaid.topped_up` | a prepaid partner's balance was topped up |
+| `partners.transfer.requested` / `.scheduled` / `.disputed` / `.completed` / `.declined` / `.canceled` | a change of partner (`Event.Transfer`) |
+| `partners.access.requested` / `.approved` / `.ended` | delegated access asked for, approved, or ended (declined, revoked or expired) (`Event.Access`) |
 | `partners.customers.at_risk` | a partner suspended for an overdue statement is still suspended after the customer grace period: move its customers (`MoveToDirect`) |
 
 ---
@@ -230,7 +240,7 @@ The platform bills the customer at list price. The reseller manages the customer
 - **Inviting an existing customer** (*Invitations*, `InviteCustomer`):
   - The customer sees the invitation in *Your partner* in its own panel, matched by its tenant or by its billing or user email. It accepts or declines there.
   - Until it accepts, the reseller can't see the customer or order for it.
-  - Accepting makes the reseller its partner of record. A reseller replaces an agent, and a customer that already has a reseller is refused (changing partner is a later phase).
+  - Accepting makes the reseller its partner of record. A reseller replaces an agent, and a customer that already has a reseller is refused. To take over another reseller's customer, use a transfer (section 9).
 - **Creating a customer** (*Customers → New*, `CreateCustomer`):
   - Your `Options.ProvisionCustomer` makes the tenant and its first user.
   - The module adds the billing customer, and the reseller becomes its partner right away.
@@ -340,7 +350,48 @@ Card and prepaid apply to the platform's statements. A distributor's statements 
 - **Buying from the distributor.** These resellers are partner-billed, buy from the distributor, and are listed under *Resellers*.
 - **Onboarding.** Distributors, and resellers who pay, have *billing setup* in their checklist instead of a payout account.
 
-## 9. Screens
+## 9. Changing partner
+
+Changing partner follows Microsoft CSP partner transfers.
+
+- **Who can ask** (`RequestTransfer`):
+  - the customer, to go direct (*Leave this partner* in *Your partner*);
+  - a reseller, to take over a customer of another partner or a direct one (*Transfers → New*, by the customer's billing email);
+  - staff, for one customer or all of a partner's (*Move all customers*, `TransferAll`).
+- **Consent.** A reseller's request waits for the customer to accept or decline it in *Your partner*. The customer's own requests and staff moves are consented already. There is one open transfer per customer.
+- **The old partner** is told. It can **dispute** a transfer (*Dispute*, with a reason), which holds it for staff to *Let it go ahead* or *Decline it*. It can't block the move itself.
+- **When it happens.**
+  - By default, at the end of the current period. Billing runs a hook just before the renewal (`Billing.BeforeRenewal`), so the new period is already billed to the new partner, or to the customer.
+  - With no live subscription, it happens at once.
+  - Staff can make a transfer immediate (*Move now*, or an immediate staff move). Setting *Allow immediate transfers* lets customers and partners ask for that themselves. A partner-billed period is then split: the old partner is credited for what is left and the new partner charged for it.
+- **On completion:**
+  - the old partner-of-record period ends and a new one starts (`Source` *transfer*), so commissions and margin follow;
+  - the subscription is billed to the new partner if it bills its customers, or else to the customer, from its next renewal;
+  - the old partner's delegated access ends;
+  - invoices already issued stay with whoever issued them.
+- **Records.** Every step is in the transfer's history, which the customer, both partners and staff can see.
+
+## 10. Delegated admin access
+
+Delegated access follows Microsoft's GDAP.
+
+- **Asking and approving.**
+  - A reseller asks for a role in its customer's panel for some days (*Customers → Ask for access*, `RequestAccess`). Roles come from `Options.AccessRoles`, and the length is capped by *Longest delegated access* (default 90 days).
+  - The customer approves or declines in *Your partner*, and can revoke at any time.
+- **When access ends.** Access ends when it expires (`RunDue`), when the customer changes partner, and when the partner is terminated. While the partner is suspended, the access is paused.
+- **Opening the panel.** The reseller's *Open their panel* link carries a signed token (`DelegationToken`, valid 12 hours and never past the grant).
+- **What gofilament checks on every request** (`Panel.DelegatedAccess`, through `VerifyDelegation`): the grant is active, the partner is live, and it is still the customer's partner.
+- **What the partner user can do.**
+  - They act as themselves, in that tenant only, with the role's permissions. Role management and account pages are never included.
+  - A banner says who is acting for whom.
+  - The activity log records the user and the partner.
+  - *Your partner* is hidden from a delegate, so a partner can't approve its own access.
+- **Requirements.**
+  - The customer panel needs `Roles`, and `Sessions` for the web.
+  - API and Flutter requests send the token in `X-Delegation-Token`.
+  - It needs gofilament v1.58.0 or later.
+
+## 11. Screens
 
 **Super admin** (`panels.PartnersAdmin`), group *Partners*:
 
@@ -390,7 +441,21 @@ Partner-billed resellers also choose the gateway their customers pay through, in
 
 **A distributor's own panel** (`panels.Distributor`): program and agreements, *Resellers* (invite one), *Price lists* (what its resellers pay), *Statements* (from the platform), and *Reseller statements* (what it issued; record payments).
 
-**The customer's panel** (`panels.CustomerPartner`): *Your partner* shows the reseller looking after it and any invitations, with Accept and Decline.
+**The customer's panel** (`panels.CustomerPartner`): *Your partner* shows:
+
+- the reseller looking after it, with *Leave this partner*;
+- reseller invitations and transfer requests, with Accept and Decline;
+- access requests, with Approve and Decline;
+- active access, with Revoke.
+
+A reseller's panel also has:
+
+- *Transfers*: take over a customer; see customers coming and leaving; dispute; withdraw.
+- *Customer access*: its grants, with *Open their panel* and *Give up*.
+
+On *Customers* it also gets *Ask for access* and *Open their panel*.
+
+Staff get *Transfers* (with a badge for disputes; let a transfer go ahead, decline it, move now, cancel), *Delegated access* (revoke), and *Move all customers* on a reseller.
 
 **An agent's own panel** (`panels.Agent`): a tenant panel whose tenant is the partner org (`Partner.TenantID`), or set `AgentOptions.PartnerOf`. Each screen shows only that partner's records:
 
@@ -406,11 +471,11 @@ Widgets: what they are owed, what's on hold, customers and tier, and progress to
 
 ---
 
-## 10. Storage
+## 12. Storage
 
 `partners.Store` keeps every record as a JSON document with a few indexed lookup columns, in one table (`partner_docs`, with an optional prefix) on SQLite, MySQL or Postgres (`NewSQLStore`). `NewMemoryStore` is for tests. Updates are optimistic (a version per record), and every manager method retries on conflicts.
 
-## 11. Not in this release
+## 13. Not in this release
 
 Each of these is either for the app to do or comes in a later phase:
 
@@ -419,6 +484,5 @@ Each of these is either for the app to do or comes in a later phase:
 - **Document uploads** on the application form.
 - **EU VAT number (VIES) validation.**
 - **Prices a platform-billed reseller may set within limits:** later.
-- **Partner transfers and delegated access:** phase 5.
 - **Automated payouts:** phase 6.
 - **White-label:** phase 7.

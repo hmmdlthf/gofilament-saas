@@ -83,6 +83,7 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 		},
 		CustomerURL: func(i *partners.CustomerInvite) string { return "https://app.test/app/billing/partner?invite=" + i.ID },
 		LinkKey:     []byte("partner-links"),
+		AccessRoles: map[string]string{"support": "Support", "billing": "Billing admin"},
 		StatementTax: func(_ context.Context, buyer *partners.Partner) *invoice.Tax {
 			if buyer.Meta["vat"] == "1" {
 				return &invoice.Tax{Name: "VAT", Rate: 2000}
@@ -96,7 +97,8 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 	for _, n := range []string{partners.EventTierChanged, partners.EventTierWarning, partners.EventAttributionRefused,
 		partners.EventCommissionCreated, "partners.partner.active", partners.EventInvited, partners.EventCustomerInvited, partners.EventOrder,
 		partners.EventStatementIssued, partners.EventCustomersAtRisk, partners.EventCustomerInvoiced,
-		partners.EventTopUp, partners.EventCardSaved, partners.EventStatementChargeFailed} {
+		partners.EventTopUp, partners.EventCardSaved, partners.EventStatementChargeFailed,
+		partners.EventTransferDisputed, partners.EventTransferCompleted, partners.EventAccessEnded} {
 		ev.Listen(n, func(name string) events.Listener {
 			return func(any) error { e.mu.Lock(); e.fired = append(e.fired, name); e.mu.Unlock(); return nil }
 		}(n))
@@ -778,7 +780,8 @@ func runSQL(t *testing.T, driver, dsn string) {
 	for name, fn := range map[string]func(*testing.T){
 		"applications": TestApplicationsAndOnboarding, "commissions": TestAgentCommissions, "refunds": TestRefundDuringHoldAndFlags,
 		"tiers": TestTiers, "reseller": TestResellerReplacesAgent, "platform_bills": TestResellerPlatformBills,
-		"partner_bills": TestPartnerBills, "distributors": TestDistributors, "partner_pay": TestPartnerTaxCardAndPrepaid, "links": TestReferralLinksAndApplyForm,
+		"partner_bills": TestPartnerBills, "distributors": TestDistributors, "partner_pay": TestPartnerTaxCardAndPrepaid,
+		"transfers": TestTransfers, "access": TestAccessGrants, "links": TestReferralLinksAndApplyForm,
 	} {
 		t.Run(name, fn)
 	}
@@ -1270,5 +1273,199 @@ func TestPartnerTaxCardAndPrepaid(t *testing.T) {
 	}
 	if eur = must(m.StatementByID(ctx, eur.ID)); eur.ChargeTries != 4 {
 		t.Fatalf("tries %d", eur.ChargeTries)
+	}
+}
+
+func TestTransfers(t *testing.T) {
+	e, _ := partnerBillsEnv(t)
+	ctx := context.Background()
+	m := e.m
+	a := e.activeReseller(t, "Alpha", "ops@alpha.test", partners.PartnerBills)
+	b := e.activeReseller(t, "Beta", "ops@beta.test", partners.PartnerBills)
+	c, _ := must2(m.CreateCustomer(ctx, a.ID, partners.NewCustomer{Name: "Cust One", Email: "boss@one.test"}))
+	s := must(m.Order(ctx, a.ID, c.TenantID, partners.OrderRequest{PriceID: e.pro.ID}))
+
+	// Beta asks to take the customer over; the customer declines
+	tr := must(m.RequestTransfer(ctx, partners.TransferRequest{Email: "BOSS@one.test", ToPartnerID: b.ID, ByKind: partners.ByPartner, By: "beta-rep"}))
+	if tr.Status != partners.TransferRequested || tr.FromPartnerID != a.ID || tr.TenantID != c.TenantID {
+		t.Fatalf("request %+v", tr)
+	}
+	if _, err := m.RequestTransfer(ctx, partners.TransferRequest{TenantID: c.TenantID, ToPartnerID: b.ID, ByKind: partners.ByPartner}); !errors.Is(err, partners.ErrDuplicate) {
+		t.Fatalf("second request: %v", err)
+	}
+	if _, err := m.RequestTransfer(ctx, partners.TransferRequest{TenantID: c.TenantID, ByKind: partners.ByCustomer, Immediate: true}); err == nil {
+		t.Fatal("an immediate move without staff")
+	}
+	if _, err := m.AcceptTransfer(ctx, tr.ID, "someone-else", "x"); !errors.Is(err, partners.ErrNotFound) {
+		t.Fatalf("another tenant accepted: %v", err)
+	}
+	must(m.DeclineTransfer(ctx, tr.ID, c.TenantID, "boss"))
+	// again; Alpha disputes; staff let it go ahead; the customer accepts
+	tr = must(m.RequestTransfer(ctx, partners.TransferRequest{TenantID: c.TenantID, ToPartnerID: b.ID, ByKind: partners.ByPartner, By: "beta-rep"}))
+	if _, err := m.DisputeTransfer(ctx, tr.ID, b.ID, "no", "x"); !errors.Is(err, partners.ErrNotFound) {
+		t.Fatalf("the new partner disputed: %v", err)
+	}
+	tr = must(m.DisputeTransfer(ctx, tr.ID, a.ID, "invoice 12 unpaid", "alpha-rep"))
+	if tr.Status != partners.TransferDisputed || e.count(partners.EventTransferDisputed) != 1 {
+		t.Fatalf("dispute %+v", tr)
+	}
+	tr = must(m.ResolveDispute(ctx, tr.ID, true, "paid since", "staff"))
+	if tr.Status != partners.TransferRequested {
+		t.Fatalf("after resolving %s", tr.Status)
+	}
+	tr = must(m.AcceptTransfer(ctx, tr.ID, c.TenantID, "boss"))
+	if tr.Status != partners.TransferScheduled || !tr.EffectiveAt.Equal(s.CurrentPeriodEnd) {
+		t.Fatalf("scheduled %+v", tr)
+	}
+	if r := must(m.RunDue(ctx)); r.Transfers != 0 {
+		t.Fatal("moved before the renewal")
+	}
+	// the renewal moves it first, so Beta pays the new period
+	e.clock.add(32 * 24 * time.Hour)
+	must(e.b.RunDue(ctx))
+	if tr = must(m.Transfer(ctx, tr.ID)); tr.Status != partners.TransferCompleted || e.count(partners.EventTransferCompleted) != 1 {
+		t.Fatalf("not completed: %s", tr.Status)
+	}
+	if att := must(m.AttributionFor(ctx, c.TenantID)); att.PartnerID != b.ID || att.Source != partners.SourceTransfer {
+		t.Fatalf("attribution %+v", att)
+	}
+	if s = must(e.b.Subscription(ctx, s.ID)); s.BilledTo != b.ID {
+		t.Fatalf("billed to %s", s.BilledTo)
+	}
+	bc, _ := must2(m.Charges(ctx, partners.ChargeQuery{BuyerID: b.ID}))
+	ac, _ := must2(m.Charges(ctx, partners.ChargeQuery{BuyerID: a.ID}))
+	if len(bc) != 1 || bc[0].Kind != "period" || len(ac) != 1 {
+		t.Fatalf("charges: alpha %d, beta %d", len(ac), len(bc))
+	}
+
+	// staff move another customer at once: Alpha credited, Beta charged the rest
+	c2, _ := must2(m.CreateCustomer(ctx, a.ID, partners.NewCustomer{Name: "Cust Two", Email: "two@two.test"}))
+	must(m.Order(ctx, a.ID, c2.TenantID, partners.OrderRequest{PriceID: e.pro.ID}))
+	e.clock.add(15 * 24 * time.Hour)
+	tr2 := must(m.RequestTransfer(ctx, partners.TransferRequest{TenantID: c2.TenantID, ToPartnerID: b.ID, ByKind: partners.ByStaff, By: "staff", Immediate: true}))
+	if tr2.Status != partners.TransferCompleted {
+		t.Fatalf("immediate %+v", tr2)
+	}
+	var credit, charge int64
+	for _, ch := range must2first(m.Charges(ctx, partners.ChargeQuery{BuyerID: a.ID})) {
+		if ch.Kind == "proration" {
+			credit += ch.Amount
+		}
+	}
+	for _, ch := range must2first(m.Charges(ctx, partners.ChargeQuery{BuyerID: b.ID})) {
+		if ch.Kind == "proration" {
+			charge += ch.Amount
+		}
+	}
+	if credit >= 0 || charge != -credit {
+		t.Fatalf("split: alpha %d, beta %d", credit, charge)
+	}
+
+	// the customer goes direct: from the next renewal the platform invoices it
+	tr3 := must(m.RequestTransfer(ctx, partners.TransferRequest{TenantID: c.TenantID, ByKind: partners.ByCustomer, By: "boss"}))
+	if tr3.Status != partners.TransferScheduled || tr3.ToPartnerID != "" {
+		t.Fatalf("go direct %+v", tr3)
+	}
+	e.clock.add(20 * 24 * time.Hour)
+	must(e.b.RunDue(ctx))
+	if s = must(e.b.Subscription(ctx, s.ID)); s.BilledTo != "" || s.LatestInvoiceID == "" {
+		t.Fatalf("direct: billed to %q, invoice %q", s.BilledTo, s.LatestInvoiceID)
+	}
+	if _, err := m.AttributionFor(ctx, c.TenantID); !errors.Is(err, partners.ErrNotFound) {
+		t.Fatalf("still attributed: %v", err)
+	}
+	// a partner leaving: all its customers move
+	if n := must(m.TransferAll(ctx, b.ID, a.ID, true, "staff")); n != 1 {
+		t.Fatalf("moved %d", n)
+	}
+	if att := must(m.AttributionFor(ctx, c2.TenantID)); att.PartnerID != a.ID {
+		t.Fatalf("after moving all: %s", att.PartnerID)
+	}
+}
+
+func must2first[A, B any](a A, b B, err error) A {
+	tt.Helper()
+	if err != nil {
+		tt.Fatal(err)
+	}
+	return a
+}
+
+func TestAccessGrants(t *testing.T) {
+	e, _ := partnerBillsEnv(t)
+	ctx := context.Background()
+	m := e.m
+	r := e.activeReseller(t, "Alpha", "ops@alpha.test", partners.PartnerBills)
+	other := e.activeReseller(t, "Beta", "ops@beta.test", partners.PartnerBills)
+	c, _ := must2(m.CreateCustomer(ctx, r.ID, partners.NewCustomer{Name: "Cust One", Email: "boss@one.test"}))
+	tenant := c.TenantID
+	if _, err := m.RequestAccess(ctx, r.ID, tenant, "root", 30, "", "rep"); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("unknown role: %v", err)
+	}
+	if _, err := m.RequestAccess(ctx, r.ID, tenant, "support", 400, "", "rep"); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("too long: %v", err)
+	}
+	if _, err := m.RequestAccess(ctx, other.ID, tenant, "support", 30, "", "rep"); !errors.Is(err, partners.ErrNotFound) {
+		t.Fatalf("not its customer: %v", err)
+	}
+	g := must(m.RequestAccess(ctx, r.ID, tenant, "support", 30, "set up users", "rep"))
+	if _, err := m.RequestAccess(ctx, r.ID, tenant, "support", 30, "", "rep"); !errors.Is(err, partners.ErrDuplicate) {
+		t.Fatalf("duplicate: %v", err)
+	}
+	user := partners.Delegate{ID: "u7", Name: "Pat Lee", Email: "pat@alpha.test"}
+	if _, err := m.DelegationToken(ctx, g.ID, user); !errors.Is(err, partners.ErrStatus) {
+		t.Fatalf("token before approval: %v", err)
+	}
+	if _, err := m.ApproveAccess(ctx, g.ID, "other", "boss"); !errors.Is(err, partners.ErrNotFound) {
+		t.Fatalf("another tenant approved: %v", err)
+	}
+	g = must(m.ApproveAccess(ctx, g.ID, tenant, "boss"))
+	if g.Status != partners.AccessActive || !g.ExpiresAt.Equal(e.clock.now().AddDate(0, 0, 30)) {
+		t.Fatalf("grant %+v", g)
+	}
+	tok := must(m.DelegationToken(ctx, g.ID, user))
+	d := must(m.VerifyDelegation(ctx, tok))
+	if d.Role != "support" || d.TenantID != tenant || d.PartnerName != "Alpha" || d.Delegate.Name != "Pat Lee" || d.TenantName != "Cust One" ||
+		!d.ExpiresAt.Equal(e.clock.now().Add(12*time.Hour).Truncate(time.Second)) {
+		t.Fatalf("delegation %+v", d)
+	}
+	if _, err := m.VerifyDelegation(ctx, tok[:len(tok)-1]+"0"); err == nil {
+		t.Fatal("tampered token")
+	}
+	// a suspended partner can't act; reactivated, it can
+	must(m.Suspend(ctx, r.ID, "audit", "staff"))
+	if _, err := m.VerifyDelegation(ctx, tok); err == nil {
+		t.Fatal("suspended partner acted")
+	}
+	must(m.Reactivate(ctx, r.ID, "staff"))
+	must(m.VerifyDelegation(ctx, tok))
+	// tokens expire after 12 hours
+	e.clock.add(13 * time.Hour)
+	if _, err := m.VerifyDelegation(ctx, tok); err == nil {
+		t.Fatal("old token")
+	}
+	tok = must(m.DelegationToken(ctx, g.ID, user))
+	// the customer revokes
+	must(m.RevokeAccess(ctx, g.ID, tenant, "", "boss", "done"))
+	if _, err := m.VerifyDelegation(ctx, tok); err == nil {
+		t.Fatal("revoked access works")
+	}
+	// a change of partner ends access
+	g2 := must(m.RequestAccess(ctx, r.ID, tenant, "billing", 10, "", "rep"))
+	must(m.ApproveAccess(ctx, g2.ID, tenant, "boss"))
+	tok = must(m.DelegationToken(ctx, g2.ID, user))
+	must(m.RequestTransfer(ctx, partners.TransferRequest{TenantID: tenant, ToPartnerID: other.ID, ByKind: partners.ByStaff, Immediate: true}))
+	if g2 = must(m.Access(ctx, g2.ID)); g2.Status != partners.AccessRevoked {
+		t.Fatalf("after the transfer: %s", g2.Status)
+	}
+	if _, err := m.VerifyDelegation(ctx, tok); err == nil {
+		t.Fatal("old partner acted after the transfer")
+	}
+	// grants expire
+	g3 := must(m.RequestAccess(ctx, other.ID, tenant, "support", 1, "", "rep"))
+	must(m.ApproveAccess(ctx, g3.ID, tenant, "boss"))
+	e.clock.add(25 * time.Hour)
+	if res := must(m.RunDue(ctx)); res.AccessExpired != 1 {
+		t.Fatalf("expired %d", res.AccessExpired)
 	}
 }

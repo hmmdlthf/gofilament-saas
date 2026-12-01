@@ -71,6 +71,9 @@ type Options struct {
 	// nil adds none. A distributor's statements to its resellers use the
 	// distributor's Partner.Tax.
 	StatementTax func(ctx context.Context, buyer *Partner) *invoice.Tax
+	// AccessRoles are the customer panel's roles partners may ask for in a
+	// delegated access request (role name → label); empty allows any.
+	AccessRoles map[string]string
 	// CardGatewayID is the gateway partners save cards with; default
 	// billing's gateway.
 	CardGatewayID string
@@ -105,6 +108,7 @@ type Manager struct {
 	customerTax       func(ctx context.Context, p *Partner, c *saas.Customer) *invoice.Tax
 	statementTax      func(ctx context.Context, buyer *Partner) *invoice.Tax
 	cardGateway       string
+	accessRoles       map[string]string
 	now               func() time.Time
 	log               *slog.Logger
 }
@@ -122,7 +126,7 @@ func New(opts Options) (*Manager, error) {
 		baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(payment.Pick(opts.Prefix, "/partners"), "/"),
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
 		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, customerTax: opts.CustomerTax, statementTax: opts.StatementTax,
-		cardGateway: opts.CardGatewayID, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
+		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour
 	}
@@ -145,6 +149,21 @@ func New(opts Options) (*Manager, error) {
 	}
 	if m.billing != nil && m.ledger != nil {
 		m.subscribeEvents()
+		// a transfer due at a renewal happens before it, so the new period is
+		// billed to the right partner (or to the customer)
+		m.billing.BeforeRenewal(func(ctx context.Context, s *saas.Subscription) {
+			list, _, err := find[Transfer](ctx, m.store, kindTransfer, Filter{K1: s.TenantID, K2: string(TransferScheduled)})
+			if err != nil {
+				return
+			}
+			for _, t := range list {
+				if !t.EffectiveAt.After(s.CurrentPeriodEnd) {
+					if _, err := m.completeTransfer(ctx, t.ID); err != nil {
+						m.log.Error("partners: transfer at renewal", "transfer", t.ID, "error", err)
+					}
+				}
+			}
+		})
 	}
 	return m, nil
 }
@@ -643,6 +662,9 @@ func (m *Manager) Terminate(ctx context.Context, id, reason, by string) (*Partne
 		if _, err := m.EndAttribution(ctx, a.ID, "partner terminated: "+reason); err != nil {
 			return nil, err
 		}
+	}
+	if err := m.endAllAccess(ctx, id, "", "partner terminated"); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
