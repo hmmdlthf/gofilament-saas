@@ -2,6 +2,15 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [v0.8.0] - 2026-12-01
+
+### Added
+- **Referral links share widget** in the agent panel (*Your referral links*). Each active link has *Copy link*, *Share* (the system share sheet) and a QR code, with clicks and sign-ups, on the web and in the Flutter app. `AgentOptions.ShareMessage` sets the text that goes with a shared link, and `ShareText` sets the widget's description.
+
+### Changed
+- **Payout account:** *Finish at the gateway* opens in a new tab on the web, or the system browser in the apps. The screen reloads when the partner comes back, already showing the account status the gateway's return route synced.
+- Requires golaravel v1.27.0 and gofilament v1.60.0.
+
 ## [v0.7.0] - 2026-12-01
 
 ### Added
