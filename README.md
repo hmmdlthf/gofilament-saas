@@ -34,6 +34,11 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
   - ordering for customers;
   - margin by tier discount;
   - a reseller panel, and *Your partner* in the customer's panel.
+- **Resellers who bill their own customers, and distributors:**
+  - price lists and partner cost;
+  - monthly consolidated statements, credit limits and overdue suspension;
+  - the reseller's own prices, invoices and gateway;
+  - a distributor panel.
 
 See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 
@@ -74,11 +79,11 @@ This covers phases 1 and 2 of [the SaaS billing & partners plan](https://github.
 
 - phase 1, the billing core;
 - phase 2, the partner lifecycle and agents;
-- phase 3, resellers where the platform bills.
+- phase 3, resellers where the platform bills;
+- phase 4, resellers who bill their own customers, and distributors.
 
 The next phases add:
 
-- resellers who bill their own customers, and distributors;
 - partner transfers and delegated access;
 - automated partner payouts;
 - white-label.

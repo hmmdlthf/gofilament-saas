@@ -344,6 +344,9 @@ type SubscribeRequest struct {
 	SuccessURL string
 	CancelURL  string
 	Meta       map[string]string
+	// BilledTo makes the subscription partner-billed (see
+	// Subscription.BilledTo). Gateway-run prices can't be.
+	BilledTo string
 }
 
 // Subscribe subscribes a customer to a price. A customer has one live
@@ -379,8 +382,25 @@ func (b *Billing) Subscribe(ctx context.Context, customerID string, req Subscrib
 	}
 	now := b.now()
 	s := &Subscription{ID: newID("sub"), CustomerID: c.ID, TenantID: c.TenantID, PlanID: plan.ID, PriceID: price.ID,
-		Quantity: req.Quantity, Collection: price.Collection, Currency: price.Currency, Meta: req.Meta,
+		Quantity: req.Quantity, Collection: price.Collection, Currency: price.Currency, Meta: req.Meta, BilledTo: req.BilledTo,
 		CreatedAt: now, UpdatedAt: now}
+	if s.BilledTo != "" {
+		if price.Collection == CollectGateway {
+			return nil, fmt.Errorf("%w: a gateway-run price can't be billed to a partner", ErrInvalid)
+		}
+		s.Status, s.CurrentPeriodStart, s.CurrentPeriodEnd = Active, now, advance(now, price)
+		if trial > 0 {
+			s.Status, s.CurrentPeriodEnd, s.TrialEnd = Trialing, now.AddDate(0, 0, trial), now.AddDate(0, 0, trial)
+		}
+		if err := b.store.CreateSubscription(ctx, s); err != nil {
+			return nil, err
+		}
+		b.fire(s, "", "")
+		if s.Status == Active {
+			b.dispatch(EventPeriodStarted, Event{Subscription: s, PeriodStart: s.CurrentPeriodStart, PeriodEnd: s.CurrentPeriodEnd})
+		}
+		return s, nil
+	}
 	switch {
 	case price.Collection == CollectGateway:
 		s.Status = Incomplete
@@ -755,7 +775,7 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 	if err != nil {
 		return nil, err
 	}
-	if s.Collection == CollectGateway {
+	if s.Collection == CollectGateway && s.BilledTo == "" {
 		return b.startGateway(ctx, s, c, next, plan, req.SuccessURL, req.CancelURL, true, qty)
 	}
 	now := b.now()
@@ -767,6 +787,9 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 	}
 	if s.Status == Trialing {
 		later = false
+	}
+	if s.BilledTo != "" && !later {
+		return b.changeBilledTo(ctx, s, old, next, qty, sameInterval)
 	}
 	if later {
 		s, err = b.change(ctx, s.ID, "change_scheduled", func(s *Subscription) error {
@@ -870,6 +893,54 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 		return b.collect(ctx, s.ID, inv)
 	}
 	return s, nil
+}
+
+// changeBilledTo switches a partner-billed subscription now. Nothing is
+// invoiced: EventPlanChanged says what it moved from and what is left of
+// the period, for the partner module to prorate. A change of interval
+// starts a new period (EventPeriodStarted).
+func (b *Billing) changeBilledTo(ctx context.Context, s *Subscription, old, next *Price, qty int, sameInterval bool) (*Subscription, error) {
+	now, fromPrice, fromQty, trialing := b.now(), s.PriceID, s.Quantity, s.Status == Trialing
+	fromStart, fromEnd := s.CurrentPeriodStart, s.CurrentPeriodEnd
+	s, err := b.change(ctx, s.ID, "plan_changed", func(s *Subscription) error {
+		s.PlanID, s.PriceID, s.Quantity, s.PendingPriceID, s.PendingQuantity = next.PlanID, next.ID, qty, "", 0
+		if !sameInterval && !trialing {
+			s.CurrentPeriodStart, s.CurrentPeriodEnd = now, advance(now, next)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	ev := Event{Subscription: s, FromPriceID: fromPrice, FromQuantity: fromQty, At: now, PeriodStart: now, PeriodEnd: s.CurrentPeriodEnd,
+		FromPeriodStart: fromStart, FromPeriodEnd: fromEnd}
+	if !sameInterval && !trialing {
+		ev.Reason = "new_period" // the old period ends now; the new one is its own period
+	}
+	if trialing {
+		ev.Reason = "trial"
+	}
+	b.dispatch(EventPlanChanged, ev)
+	if ev.Reason == "new_period" {
+		b.dispatch(EventPeriodStarted, Event{Subscription: s, PeriodStart: s.CurrentPeriodStart, PeriodEnd: s.CurrentPeriodEnd})
+	}
+	return s, nil
+}
+
+// SetBilledTo moves a subscription to or from a partner's billing. The
+// current period stays as it was paid; the next renewal invoices the
+// customer (partnerID "") or the partner.
+func (b *Billing) SetBilledTo(ctx context.Context, subID, partnerID string) (*Subscription, error) {
+	return b.change(ctx, subID, "billed_to", func(s *Subscription) error {
+		if !s.Status.Live() {
+			return fmt.Errorf("%w: the subscription is %s", ErrStatus, s.Status)
+		}
+		if partnerID != "" && s.Collection == CollectGateway {
+			return fmt.Errorf("%w: a gateway-run subscription can't be billed to a partner", ErrInvalid)
+		}
+		s.BilledTo = partnerID
+		return nil
+	})
 }
 
 func (b *Billing) planName(ctx context.Context, id string) string {
@@ -1015,9 +1086,11 @@ func (b *Billing) renew(ctx context.Context, s *Subscription) (*Subscription, er
 	}); err != nil || !claimed {
 		return s, err
 	}
-	inv, err := b.periodInvoice(ctx, s, c, price, plan, qty, from, to, nil)
-	if err != nil {
-		return nil, err
+	var inv *invoice.Invoice
+	if s.BilledTo == "" {
+		if inv, err = b.periodInvoice(ctx, s, c, price, plan, qty, from, to, nil); err != nil {
+			return nil, err
+		}
 	}
 	won := false
 	s, err = b.change(ctx, s.ID, "renewed", func(s *Subscription) error {
@@ -1029,17 +1102,24 @@ func (b *Billing) renew(ctx context.Context, s *Subscription) (*Subscription, er
 		delete(s.Meta, "renewing")
 		delete(s.Meta, "renewing_at")
 		s.PlanID, s.PriceID, s.Quantity, s.PendingPriceID, s.PendingQuantity = plan.ID, price.ID, qty, "", 0
-		s.CurrentPeriodStart, s.CurrentPeriodEnd, s.LatestInvoiceID = from, to, inv.ID
+		s.CurrentPeriodStart, s.CurrentPeriodEnd = from, to
 		if s.Status == Trialing {
 			s.Status = Active
 		}
-		if s.Collection == CollectInvoice {
-			s.NextRetryAt = inv.DueAt
+		if inv != nil {
+			s.LatestInvoiceID = inv.ID
+			if s.Collection == CollectInvoice {
+				s.NextRetryAt = inv.DueAt
+			}
 		}
 		return nil
 	})
 	if err != nil || !won {
 		return s, err
+	}
+	if inv == nil {
+		b.dispatch(EventPeriodStarted, Event{Subscription: s, PeriodStart: from, PeriodEnd: to})
+		return s, nil
 	}
 	switch {
 	case inv.Status == invoice.Paid:

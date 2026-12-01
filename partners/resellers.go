@@ -31,9 +31,6 @@ func (m *Manager) resellerOf(ctx context.Context, partnerID string) (*Partner, e
 	if p.Kind != Reseller {
 		return nil, fmt.Errorf("%w: only resellers manage customers", ErrInvalid)
 	}
-	if p.Mode() != PlatformBills {
-		return nil, fmt.Errorf("%w: partner-billed resellers come in a later release", ErrDisabled)
-	}
 	if ok, why := m.CanEarn(ctx, p); !ok {
 		return nil, fmt.Errorf("%w: %s", ErrStatus, why)
 	}
@@ -201,6 +198,14 @@ func (m *Manager) AcceptCustomerInvite(ctx context.Context, inviteID, tenantID, 
 	if err != nil {
 		return nil, err
 	}
+	// a partner-billed reseller pays for the subscription from its next renewal
+	if p.Mode() == PartnerBills {
+		if s, err := m.billing.LiveSubscription(ctx, tenantID); err == nil && s.BilledTo == "" && s.Collection != saas.CollectGateway {
+			if _, err := m.billing.SetBilledTo(ctx, s.ID, p.ID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	m.dispatch(EventCustomerAccepted, Event{Partner: p, CustomerInvite: inv, Attribution: a})
 	return a, nil
 }
@@ -350,8 +355,19 @@ func (m *Manager) Order(ctx context.Context, partnerID, tenantID string, req Ord
 	if err != nil {
 		return nil, err
 	}
-	s, err := m.billing.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: req.PriceID, Quantity: req.Quantity, TrialDays: req.TrialDays,
-		Meta: map[string]string{"partner": p.ID, "ordered_by": req.By}})
+	sreq := saas.SubscribeRequest{PriceID: req.PriceID, Quantity: req.Quantity, TrialDays: req.TrialDays,
+		Meta: map[string]string{"partner": p.ID, "ordered_by": req.By}}
+	if p.Mode() == PartnerBills {
+		price, err := m.billing.Price(ctx, req.PriceID)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.checkCredit(ctx, p, price, max(req.Quantity, 1)); err != nil {
+			return nil, err
+		}
+		sreq.BilledTo = p.ID
+	}
+	s, err := m.billing.Subscribe(ctx, c.ID, sreq)
 	if err != nil {
 		return nil, err
 	}
@@ -377,9 +393,22 @@ func (m *Manager) subscriptionOf(ctx context.Context, partnerID, subID string) (
 
 // ChangeOrder changes a customer's plan or seats.
 func (m *Manager) ChangeOrder(ctx context.Context, partnerID, subID string, req saas.ChangeRequest) (*saas.Subscription, error) {
-	p, _, err := m.subscriptionOf(ctx, partnerID, subID)
+	p, cur, err := m.subscriptionOf(ctx, partnerID, subID)
 	if err != nil {
 		return nil, err
+	}
+	if cur.BilledTo != "" {
+		price, err := m.billing.Price(ctx, payPick(req.PriceID, cur.PriceID))
+		if err != nil {
+			return nil, err
+		}
+		qty := req.Quantity
+		if qty <= 0 {
+			qty = cur.Quantity
+		}
+		if err := m.checkCredit(ctx, p, price, qty); err != nil {
+			return nil, err
+		}
 	}
 	s, err := m.billing.ChangePlan(ctx, subID, req)
 	if err != nil {

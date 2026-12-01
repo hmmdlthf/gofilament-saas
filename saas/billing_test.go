@@ -558,8 +558,57 @@ func runSQL(t *testing.T, driver, dsn string) {
 	for name, fn := range map[string]func(*testing.T){
 		"lifecycle": TestCardSubscriptionLifecycle, "dunning": TestDunningCancelsAfterRetries,
 		"recover": TestPastDueRecoversWithANewCard, "invoice": TestInvoiceCollection,
-		"gateway": TestGatewayRunSubscription, "concurrent": TestConcurrentRunsBillOnce,
+		"gateway": TestGatewayRunSubscription, "concurrent": TestConcurrentRunsBillOnce, "billed_to": TestPartnerBilledSubscription,
 	} {
 		t.Run(name, fn)
+	}
+}
+
+func TestPartnerBilledSubscription(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.customer(t, "acme")
+	if _, err := e.b.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: e.pro.ID, BilledTo: "ptn_1"}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := e.b.LiveSubscription(ctx, "acme")
+	if s.Status != saas.Active || s.LatestInvoiceID != "" || s.BilledTo != "ptn_1" {
+		t.Fatalf("billed to a partner %+v", s)
+	}
+	if list, n, _ := e.inv.Invoices(invoice.ForPlatform(ctx), invoice.Query{}); n != 0 {
+		t.Fatalf("the customer was invoiced: %+v", list)
+	}
+	if v := e.seats.Value(privacy.WithTenantID(ctx, "acme")); v != 20 {
+		t.Fatalf("pro features: %d", v)
+	}
+	// renewal: a new period, no invoice
+	e.clock.add(32 * 24 * time.Hour)
+	if _, err := e.b.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = e.b.Subscription(ctx, s.ID)
+	if !s.CurrentPeriodStart.After(s.CreatedAt) || s.LatestInvoiceID != "" {
+		t.Fatalf("renewed %+v", s)
+	}
+	// a change switches now, without invoices
+	if s, _ = e.b.ChangePlan(ctx, s.ID, saas.ChangeRequest{PriceID: e.starter.ID, AtPeriodEnd: ptr(false)}); s.PriceID != e.starter.ID {
+		t.Fatalf("changed %+v", s)
+	}
+	if _, n, _ := e.inv.Invoices(invoice.ForPlatform(ctx), invoice.Query{}); n != 0 {
+		t.Fatal("a change invoiced the customer")
+	}
+	// moved to direct billing: the next renewal invoices the customer
+	if _, err := e.b.SetBilledTo(ctx, s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.add(32 * 24 * time.Hour)
+	_, _ = e.b.RunDue(ctx)
+	if s, _ = e.b.Subscription(ctx, s.ID); s.LatestInvoiceID == "" {
+		t.Fatal("not invoiced after moving to direct billing")
+	}
+	gw, _ := e.b.CreatePrice(ctx, saas.Price{PlanID: e.pro.PlanID, Currency: "USD", Amount: 100, Collection: saas.CollectGateway})
+	c2 := e.customer(t, "beta")
+	if _, err := e.b.Subscribe(ctx, c2.ID, saas.SubscribeRequest{PriceID: gw.ID, BilledTo: "ptn_1"}); !errors.Is(err, saas.ErrInvalid) {
+		t.Fatalf("gateway billed to partner: %v", err)
 	}
 }

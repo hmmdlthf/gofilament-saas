@@ -14,6 +14,7 @@ import (
 
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/golaravel/pkg/events"
+	"github.com/golaravel/golaravel/pkg/invoice"
 	"github.com/golaravel/golaravel/pkg/ledger"
 	"github.com/golaravel/golaravel/pkg/payment"
 )
@@ -62,6 +63,20 @@ type Options struct {
 	// Archive stores a copy of an accepted agreement (a PDF in golaravel
 	// storage, say) and returns its path.
 	Archive func(ctx context.Context, a *Acceptance) (string, error)
+	// CustomerTax decides the tax of a partner-billed reseller's invoice to
+	// a customer (VAT by the customer's country, reverse charge ...); nil
+	// uses the reseller's own Partner.Tax.
+	CustomerTax func(ctx context.Context, p *Partner, c *saas.Customer) *invoice.Tax
+	// StatementTax is the tax on the platform's statements to a partner;
+	// nil adds none. A distributor's statements to its resellers use the
+	// distributor's Partner.Tax.
+	StatementTax func(ctx context.Context, buyer *Partner) *invoice.Tax
+	// CardGatewayID is the gateway partners save cards with; default
+	// billing's gateway.
+	CardGatewayID string
+	// LinkKey signs the pay links of resellers' invoices to their
+	// customers (CustomerPayLink).
+	LinkKey []byte
 	// InviteDays is how long invitations last (default 14).
 	InviteDays int
 	Now        func() time.Time
@@ -86,6 +101,10 @@ type Manager struct {
 	provisionCustomer func(ctx context.Context, p *Partner, c NewCustomer) (string, error)
 	customerURL       func(i *CustomerInvite) string
 	inviteTTL         time.Duration
+	linkKey           []byte
+	customerTax       func(ctx context.Context, p *Partner, c *saas.Customer) *invoice.Tax
+	statementTax      func(ctx context.Context, buyer *Partner) *invoice.Tax
+	cardGateway       string
 	now               func() time.Time
 	log               *slog.Logger
 }
@@ -102,7 +121,8 @@ func New(opts Options) (*Manager, error) {
 	m := &Manager{store: opts.Store, cfg: opts.Config, billing: opts.Billing, ledger: opts.Ledger, payments: opts.Payments,
 		baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(payment.Pick(opts.Prefix, "/partners"), "/"),
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
-		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
+		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, customerTax: opts.CustomerTax, statementTax: opts.StatementTax,
+		cardGateway: opts.CardGatewayID, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour
 	}
@@ -343,7 +363,10 @@ func (m *Manager) Apply(ctx context.Context, a Application) (*Partner, error) {
 		Website: strings.TrimSpace(a.Website), TaxID: strings.TrimSpace(a.TaxID), Address: strings.TrimSpace(a.Address),
 		Fields: a.Fields, AppliedAt: now, CreatedAt: now, UpdatedAt: now}
 	if inv != nil {
-		p.InviteID = inv.ID
+		p.InviteID, p.ParentID = inv.ID, inv.ParentID
+		if p.ParentID != "" {
+			p.BillingMode = PartnerBills // a distributor's reseller buys from it
+		}
 	}
 	p.log(now, a.Email, "Applied")
 	if err := m.create(ctx, p); err != nil {
@@ -699,7 +722,19 @@ func (m *Manager) Checklist(ctx context.Context, id string) ([]StepState, error)
 
 func (m *Manager) checklist(ctx context.Context, p *Partner, set *Settings) ([]StepState, error) {
 	var out []StepState
-	for _, s := range set.StepsFor(p.Kind) {
+	steps := set.StepsFor(p.Kind)
+	if p.Kind == Reseller && p.Mode() == PartnerBills && len(set.Steps[p.Kind]) == 0 {
+		// it pays rather than gets paid: billing setup instead of a payout account
+		var adj []Step
+		for _, s := range steps {
+			if s.Key == StepPayoutAccount {
+				s = Step{Key: StepBilling, Label: "Billing setup", Required: true}
+			}
+			adj = append(adj, s)
+		}
+		steps = adj
+	}
+	for _, s := range steps {
 		st := StepState{Step: s}
 		if at, ok := p.Steps[s.Key]; ok {
 			st.Done, st.DoneAt = true, at
@@ -773,7 +808,9 @@ func (m *Manager) CompleteStep(ctx context.Context, id, key string, done bool, b
 		return nil, err
 	}
 	p, err := change[Partner](ctx, m, kindPartner, id, func(p *Partner) error {
-		if !slices.ContainsFunc(set.StepsFor(p.Kind), func(s Step) bool { return s.Key == key }) {
+		known := slices.ContainsFunc(set.StepsFor(p.Kind), func(s Step) bool { return s.Key == key }) ||
+			(p.Kind == Reseller && key == StepBilling)
+		if !known {
 			return fmt.Errorf("%w: no step %q for %s partners", ErrInvalid, key, p.Kind)
 		}
 		if p.Steps == nil {

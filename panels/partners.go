@@ -35,7 +35,10 @@ type PartnerAdminResources struct {
 	Commissions  *filament.BaseResource[*CommissionRow]
 	Payouts      *filament.BaseResource[*PayoutRow]
 	Settings     *filament.BaseResource[*SettingsRow]
-	Dashboard    *widgets.StatsOverviewWidget
+	// PriceLists and Statements are there when resellers or distributors are.
+	PriceLists *filament.BaseResource[*PriceListRow]
+	Statements *filament.BaseResource[*StatementRowView]
+	Dashboard  *widgets.StatsOverviewWidget
 }
 
 // PartnersAdmin adds the partner program screens to the super admin panel:
@@ -54,6 +57,12 @@ func PartnersAdmin(p *filament.Panel, m *partners.Manager) PartnerAdminResources
 		p.Resource(r.Programs)
 	}
 	p.Resource(r.Commissions).Resource(r.Payouts).Resource(r.Settings)
+	if m.Enabled(partners.Reseller) || m.Enabled(partners.Distributor) {
+		r.PriceLists = priceListsResource(m, PartnersGroup, func(*filament.Context) (string, error) { return "", nil })
+		r.Statements = statementsResource(m, "partner-statements", "Partner statements", PartnersGroup, 10,
+			func(*filament.Context) (partners.StatementQuery, bool) { return partners.StatementQuery{}, true }, true)
+		p.Resource(r.PriceLists).Resource(r.Statements)
+	}
 	p.Widgets(r.Dashboard)
 	return r
 }
@@ -209,10 +218,21 @@ type PartnerRow struct {
 	PinText       string            `json:"pin_text"`
 	Restricted    string            `json:"restricted"`
 	VarsData      map[string]string `json:"vars_data,omitempty"`
+	CreditData    map[string]string `json:"credit_limit_data,omitempty"`
+	TaxName       string            `json:"tax_name"`
+	TaxRate       string            `json:"tax_rate"`
+	TaxInclusive  bool              `json:"tax_inclusive"`
 }
 
 func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, detail bool) *PartnerRow {
 	row := &PartnerRow{Partner: p, KindLabel: p.Kind.Label(), Applied: day(p.AppliedAt), VarsData: p.Vars}
+	row.TaxName, row.TaxRate, row.TaxInclusive = taxData(p.Tax)
+	if len(p.CreditLimit) > 0 {
+		row.CreditData = map[string]string{}
+		for k, v := range p.CreditLimit {
+			row.CreditData[k] = strconv.FormatInt(v, 10)
+		}
+	}
 	if t, err := m.Tier(ctx, p.TierID); err == nil {
 		row.TierName = t.Name
 	}
@@ -248,6 +268,9 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 		for _, b := range bals {
 			parts = append(parts, fmt.Sprintf("%s owed, %s on hold", payment.FormatMoney(b.Payable, b.Currency),
 				payment.FormatMoney(b.Pending, b.Currency)))
+		}
+		if pre, err := m.PrepaidBalances(ctx, p.ID); err == nil && len(pre) > 0 {
+			parts = append(parts, "Prepaid: "+moneyList(pre))
 		}
 		row.BalanceText = strings.Join(parts, "\n")
 	}
@@ -405,7 +428,7 @@ func applicationsResource(m *partners.Manager) *filament.BaseResource[*PartnerRo
 }
 
 var billingModes = map[string]string{string(partners.PlatformBills): "We bill the customer; the reseller earns margin",
-	string(partners.PartnerBills): "The reseller buys and bills its customers (later)"}
+	string(partners.PartnerBills): "The reseller buys at its cost and bills its customers"}
 
 var managedStatuses = []partners.Status{partners.Onboarding, partners.Active, partners.Suspended, partners.Terminated, partners.Rejected}
 
@@ -491,6 +514,31 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 						Method: str(data["method"]), Reference: str(data["reference"]), Note: str(data["note"]), By: actor(ctx)})
 					return pErr(err)
 				}).SuccessMessage("Payout recorded"),
+			tables.Action[*PartnerRow]("topup").Label("Record top-up").Icon("heroicon-plus-circle").
+				Visible(func(p *PartnerRow) bool { return p.Kind != partners.Agent }).
+				Form(func(f *forms.Form) *forms.Form {
+					return f.Schema(
+						forms.TextInput("amount").Label("Amount received").Required(),
+						forms.TextInput("currency").Label("Currency").Required().Default("USD"),
+						forms.TextInput("reference").Label("Transfer reference").Required(),
+					)
+				}).
+				Handle(func(ctx context.Context, p *PartnerRow, data map[string]any) error {
+					cur := strings.ToUpper(str(data["currency"]))
+					amount, err := payment.ParseDecimal(str(data["amount"]), cur)
+					if err != nil || amount <= 0 {
+						return pFieldErr("amount", errors.New("enter an amount"))
+					}
+					return pErr(m.RecordTopUp(ctx, p.ID, amount, cur, str(data["reference"]), actor(ctx)))
+				}).SuccessMessage("Added to the prepaid balance"),
+			tables.Action[*PartnerRow]("direct").Label("Move customers to direct billing").Icon("heroicon-arrow-right-circle").Color("danger").
+				Visible(func(p *PartnerRow) bool { return p.Kind == partners.Reseller }).
+				RequiresConfirmation().
+				ModalDescription("We bill its customers ourselves from their next renewal, and it stops being their partner.").
+				Handle(func(ctx context.Context, p *PartnerRow, _ map[string]any) error {
+					_, err := m.MoveToDirect(ctx, p.ID, "", actor(ctx))
+					return pErr(err)
+				}).SuccessMessage("Customers moved to direct billing"),
 			tables.Action[*PartnerRow]("suspend").Label("Suspend").Icon("heroicon-pause").Color("danger").Visible(live).
 				Form(func(f *forms.Form) *forms.Form { return f.Schema(forms.Textarea("reason").Label("Reason").Required()) }).
 				Handle(func(ctx context.Context, p *PartnerRow, data map[string]any) error {
@@ -530,17 +578,78 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 				forms.TextInput("tenant_id").Label("Partner org tenant").HelperText("The tenant its partner or agent panel opens."),
 				forms.TextInput("payout_account_id").Label("Payout account ID").HelperText("A payout account from Payments."),
 				forms.Select("program_id").Label("Commission program (agents)").OptionsUsing(programOptions(m)),
+				forms.Select("billing_mode").Label("Billing (resellers)").Options(billingModes),
+				forms.Select("parent_id").Label("Buys from distributor").OptionsUsing(func(ctx context.Context) []forms.Option {
+					list, _, _ := m.Partners(ctx, partners.PartnerQuery{Kind: partners.Distributor})
+					var out []forms.Option
+					for _, d := range list {
+						out = append(out, forms.Option{Value: d.ID, Label: d.Name})
+					}
+					return out
+				}),
+				forms.Select("pay_by").Label("Pays statements").Options(payByLabels),
+				help(forms.KeyValue("credit_limit_data").Label("Credit limit"),
+					"Currency → amount in cents, e.g. USD → 500000. Blank: the tier's limit."),
 				help(forms.KeyValue("vars_data").Label("Agreement variables"), "Negotiated terms for this partner, e.g. commission.rate → 30%. Publish custom terms to use them."),
 			),
+			forms.Section("Tax on its own invoices").Description("Partner-billed resellers and distributors.").Columns(3).Schema(taxFields()...),
 		)
 	})
 	res.Infolist(partnerInfolist)
 	res.OnUpdate(func(ctx *filament.Context, id string, data map[string]any) error {
-		_, err := m.UpdatePartner(ctx.GoContext(), id, actor(ctx.GoContext()), func(p *partners.Partner) error {
-			p.Name, p.Contact, p.Email, p.Phone = str(data["name"]), str(data["contact"]), str(data["email"]), str(data["phone"])
-			p.Country, p.Website, p.TaxID, p.Address = str(data["country"]), str(data["website"]), str(data["tax_id"]), str(data["address"])
-			p.TenantID, p.PayoutAccountID, p.ProgramID = str(data["tenant_id"]), str(data["payout_account_id"]), str(data["program_id"])
-			p.Vars = strMap(data["vars_data"])
+		tax, taxSent, err := readTax(data)
+		if err != nil {
+			return err
+		}
+		if pb := partners.PayBy(str(data["pay_by"])); pb != "" {
+			if p, err := m.Partner(ctx.GoContext(), id); err == nil && p.Paying() != pb {
+				if _, err := m.SetPayBy(ctx.GoContext(), id, pb, actor(ctx.GoContext())); err != nil {
+					return pFieldErr("pay_by", err)
+				}
+			}
+		}
+		_, err = m.UpdatePartner(ctx.GoContext(), id, actor(ctx.GoContext()), func(p *partners.Partner) error {
+			// a partial update: fields not sent keep their value
+			set := func(dst *string, key string) {
+				if v, ok := data[key]; ok {
+					*dst = str(v)
+				}
+			}
+			set(&p.Name, "name")
+			set(&p.Contact, "contact")
+			set(&p.Email, "email")
+			set(&p.Phone, "phone")
+			set(&p.Country, "country")
+			set(&p.Website, "website")
+			set(&p.TaxID, "tax_id")
+			set(&p.Address, "address")
+			set(&p.TenantID, "tenant_id")
+			set(&p.PayoutAccountID, "payout_account_id")
+			set(&p.ProgramID, "program_id")
+			if v, ok := data["vars_data"]; ok {
+				p.Vars = strMap(v)
+			}
+			if p.Kind == partners.Reseller {
+				set(&p.ParentID, "parent_id")
+			}
+			if taxSent {
+				p.Tax = tax
+			}
+			raw, ok := data["credit_limit_data"]
+			if !ok {
+				return nil
+			}
+			p.CreditLimit = nil
+			for cur, v := range strMap(raw) {
+				n, err := strconv.ParseInt(v, 10, 64)
+				if err != nil || n < 0 {
+					return errors.New("credit limits are amounts in cents")
+				}
+				if p.CreditLimit == nil {
+					p.CreditLimit = map[string]int64{}
+				}
+				p.CreditLimit[strings.ToUpper(cur)] = n
+			}
 			return nil
 		})
 		if err != nil {
@@ -1424,6 +1533,9 @@ type SettingsRow struct {
 	ReapplyDays    int    `json:"reapply_days"`
 	TierReview     string `json:"tier_review"`
 	DowngradeAfter int    `json:"downgrade_after"`
+	HoldDays       int    `json:"reseller_hold_days"`
+	PartnerGrace   int    `json:"partner_grace_days"`
+	CustomerGrace  int    `json:"customer_grace_days"`
 	LastReview     string `json:"last_review"`
 	FieldsJSON     string `json:"fields_json"`
 	StepsJSON      string `json:"steps_json"`
@@ -1445,7 +1557,8 @@ func (s *SettingsRow) MarshalJSON() ([]byte, error) {
 
 func settingsRow(m *partners.Manager, s *partners.Settings) *SettingsRow {
 	r := &SettingsRow{ID: "settings", ReapplyDays: s.ReapplyDays, TierReview: s.TierReview, DowngradeAfter: s.DowngradeAfter,
-		LastReview: day(s.LastTierReview), PerKind: map[string]any{}}
+		LastReview: day(s.LastTierReview), PerKind: map[string]any{}, HoldDays: s.ResellerHoldDays, PartnerGrace: s.PartnerGraceDays,
+		CustomerGrace: s.CustomerGraceDays}
 	var sum []string
 	for _, k := range m.EnabledKinds() {
 		r.PerKind["join_"+string(k)] = string(s.JoinMode(k))
@@ -1499,6 +1612,11 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 				forms.Select("tier_review").Label("Tier review").Options(map[string]string{"month": "Monthly", "quarter": "Quarterly"}),
 				forms.TextInput("downgrade_after").Label("Downgrade after this many missed reviews").Numeric(),
 			),
+			forms.Section("Resellers").Columns(3).Schema(
+				forms.TextInput("reseller_hold_days").Label("Hold margin for (days)").Numeric().HelperText("Platform-billed resellers. Default 30."),
+				forms.TextInput("partner_grace_days").Label("Suspend after a statement is overdue by (days)").Numeric().HelperText("Default 7."),
+				forms.TextInput("customer_grace_days").Label("Then flag its customers after (days)").Numeric().HelperText("Default 14."),
+			),
 			forms.Section("Advanced").Columns(2).Schema(
 				help(forms.Textarea("fields_json").Label("Extra application fields (JSON)"), `{"reseller": [{"name": "regions", "label": "Regions you cover", "required": true}]}`),
 				help(forms.Textarea("steps_json").Label("Onboarding steps (JSON)"), `{"agent": [{"key": "agreement", "label": "Accept the agreement", "required": true}]}. Blank: the defaults.`),
@@ -1529,6 +1647,9 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 			s.ReapplyDays, _ = strconv.Atoi(str(data["reapply_days"]))
 			s.DowngradeAfter, _ = strconv.Atoi(str(data["downgrade_after"]))
 			s.TierReview = str(data["tier_review"])
+			s.ResellerHoldDays, _ = strconv.Atoi(str(data["reseller_hold_days"]))
+			s.PartnerGraceDays, _ = strconv.Atoi(str(data["partner_grace_days"]))
+			s.CustomerGraceDays, _ = strconv.Atoi(str(data["customer_grace_days"]))
 			s.Fields, s.Steps = fields, steps
 			return nil
 		})

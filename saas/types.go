@@ -198,6 +198,11 @@ type Subscription struct {
 	// PendingPaymentSubID is the replacement gateway subscription of a plan
 	// change, until its checkout is finished.
 	PendingPaymentSubID string `json:"pending_payment_sub_id,omitempty"`
+	// BilledTo is the partner that pays for the subscription (a reseller
+	// that bills its customers itself). Such subscriptions never invoice the
+	// customer: each period fires EventPeriodStarted and plan changes fire
+	// EventPlanChanged, and the partner module bills the partner.
+	BilledTo string `json:"billed_to,omitempty"`
 	// CheckoutURL is where the customer finishes a gateway checkout while
 	// the subscription is incomplete.
 	CheckoutURL string `json:"checkout_url,omitempty"`
@@ -220,6 +225,19 @@ type Event struct {
 	// InvoiceID is set for invoice events.
 	InvoiceID string
 	Reason    string
+	// PeriodStart and PeriodEnd are the period of EventPeriodStarted, and
+	// what is left of the period on EventPlanChanged.
+	PeriodStart time.Time
+	PeriodEnd   time.Time
+	// FromPriceID and FromQuantity are what a plan change moved from; At is
+	// when it took effect.
+	FromPriceID  string
+	FromQuantity int
+	// FromPeriodStart and FromPeriodEnd are the period the change happened
+	// in (before a change of interval started a new one).
+	FromPeriodStart time.Time
+	FromPeriodEnd   time.Time
+	At              time.Time
 }
 
 // Events fired on Options.Events. Every status change fires
@@ -230,6 +248,10 @@ const (
 	EventPlanChanged         = "saas.subscription.plan_changed"
 	EventPaymentFailed       = "saas.subscription.payment_failed"
 	EventTrialEnding         = "saas.subscription.trial_ending"
+	// EventPeriodStarted fires when a partner-billed subscription (BilledTo)
+	// starts a paid period: on subscribing, at the end of a trial, at every
+	// renewal, and when a change of interval starts a new period.
+	EventPeriodStarted = "saas.subscription.period_started"
 )
 
 func itoa(n int) string {
