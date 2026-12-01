@@ -29,6 +29,11 @@ type AgentOptions struct {
 	// delegated access token (what DelegatedAccess returns). Without it
 	// resellers can ask for access but not open the panel.
 	OpenCustomer func(token string) string
+	// ShareMessage goes with a referral link when the agent shares it,
+	// e.g. "Try Acme free for 14 days".
+	ShareMessage string
+	// ShareText is the referral links widget's description.
+	ShareText string
 }
 
 // AgentResources are an agent's (or any partner's) own screens.
@@ -43,6 +48,9 @@ type AgentResources struct {
 	Account     *filament.BaseResource[*PayoutAccountRow]
 	Stats       *widgets.StatsOverviewWidget
 	Progress    *widgets.ProgressWidget
+	// Share lists the agent's active referral links to copy, share or
+	// scan (agent program only).
+	Share *widgets.ShareWidget
 }
 
 // Agent adds an agent's screens to the partner org's panel (a tenant panel
@@ -60,14 +68,44 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 	c := commonScreens(m, o, group)
 	r := AgentResources{Program: c.program, Agreements: c.agreements, Codes: myCodes(m, o, group), Customers: myCustomers(m, o, group),
 		Commissions: c.commissions, Payouts: c.payouts, Statement: c.statement, Stats: c.stats, Progress: c.progress,
-		Account: myPayoutAccount(m, o, group)}
+		Account: myPayoutAccount(m, o, group), Share: myShareLinks(m, o)}
 	p.Resource(r.Program).Resource(r.Agreements)
 	if m.Enabled(partners.Agent) {
 		p.Resource(r.Codes)
 	}
 	p.Resource(r.Customers).Resource(r.Commissions).Resource(r.Payouts).Resource(r.Statement).Resource(r.Account)
 	p.Widgets(r.Stats, r.Progress)
+	if m.Enabled(partners.Agent) {
+		p.Widgets(r.Share)
+	}
 	return r
+}
+
+// myShareLinks is the agent's active referral links, each with copy, the
+// share sheet and a QR code.
+func myShareLinks(m *partners.Manager, o AgentOptions) *widgets.ShareWidget {
+	return widgets.NewShareWidget("Your referral links").
+		Description(payment.Pick(o.ShareText, "Share a link; customers who sign up through it are credited to you.")).
+		EmptyText("Create a referral link to share it here.").
+		Items(func(ctx *filament.Context) []widgets.ShareItem {
+			pt, err := o.PartnerOf(ctx)
+			if err != nil {
+				return nil
+			}
+			codes, err := m.Codes(ctx.GoContext(), pt.ID)
+			if err != nil {
+				return nil
+			}
+			var out []widgets.ShareItem
+			for _, c := range codes {
+				if !c.Active {
+					continue
+				}
+				out = append(out, widgets.ShareItem{Label: payment.Pick(c.Label, c.ID), URL: m.ReferralLink(c.ID), Message: o.ShareMessage,
+					Subtitle: fmt.Sprintf("%s · %d clicks · %d sign-ups", c.ID, c.Clicks, c.Signups)})
+			}
+			return out
+		}).Span(3).Key("partner-share")
 }
 
 // AgentOptions defaults.
