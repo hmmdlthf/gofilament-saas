@@ -362,12 +362,13 @@ func applicationsResource(m *partners.Manager) *filament.BaseResource[*PartnerRo
 						help(forms.Select("tier_id").Label("Starting tier"), "Blank: the kind's lowest tier.").OptionsUsing(tierOptions(m, "")),
 						help(forms.Select("program_id").Label("Commission program (agents)"), "Blank: the default program.").
 							OptionsUsing(programOptions(m)),
+						forms.Select("billing_mode").Label("Billing (resellers)").Default("platform_bills").Options(billingModes),
 						forms.Textarea("note").Label("Note"),
 					)
 				}).
 				Handle(func(ctx context.Context, p *PartnerRow, data map[string]any) error {
 					_, err := m.Approve(ctx, p.ID, partners.ApproveRequest{TierID: str(data["tier_id"]), ProgramID: str(data["program_id"]),
-						Note: str(data["note"]), By: actor(ctx)})
+						BillingMode: partners.BillingMode(str(data["billing_mode"])), Note: str(data["note"]), By: actor(ctx)})
 					return pErr(err)
 				}).SuccessMessage("Approved: onboarding started"),
 			tables.Action[*PartnerRow]("reject").Label("Reject").Icon("heroicon-x-mark").Color("danger").
@@ -402,6 +403,9 @@ func applicationsResource(m *partners.Manager) *filament.BaseResource[*PartnerRo
 	})
 	return res
 }
+
+var billingModes = map[string]string{string(partners.PlatformBills): "We bill the customer; the reseller earns margin",
+	string(partners.PartnerBills): "The reseller buys and bills its customers (later)"}
 
 var managedStatuses = []partners.Status{partners.Onboarding, partners.Active, partners.Suspended, partners.Terminated, partners.Rejected}
 
@@ -541,6 +545,13 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 		})
 		if err != nil {
 			return pFieldErr("tenant_id", err)
+		}
+		if mode := partners.BillingMode(str(data["billing_mode"])); mode != "" {
+			if p, err := m.Partner(ctx.GoContext(), id); err == nil && p.Kind != partners.Agent && p.Mode() != mode {
+				if _, err := m.SetBillingMode(ctx.GoContext(), id, mode, actor(ctx.GoContext())); err != nil {
+					return pFieldErr("billing_mode", err)
+				}
+			}
 		}
 		return nil
 	})
@@ -1223,6 +1234,7 @@ func programsResource(m *partners.Manager) *filament.BaseResource[*ProgramRow] {
 type CommissionRow struct {
 	*partners.Commission
 	PartnerName string `json:"partner_name"`
+	KindLabel   string `json:"kind_label"`
 	AmountText  string `json:"amount_text"`
 	NetText     string `json:"net_text"`
 	BaseText    string `json:"base_text"`
@@ -1234,7 +1246,7 @@ type CommissionRow struct {
 }
 
 func commissionRow(ctx context.Context, m *partners.Manager, c *partners.Commission) *CommissionRow {
-	r := &CommissionRow{Commission: c, AmountText: payment.FormatMoney(c.Amount, c.Currency), NetText: payment.FormatMoney(c.Net(), c.Currency),
+	r := &CommissionRow{Commission: c, KindLabel: c.Label(), AmountText: payment.FormatMoney(c.Amount, c.Currency), NetText: payment.FormatMoney(c.Net(), c.Currency),
 		BaseText: payment.FormatMoney(c.Base, c.Currency), RateText: pctText(c.Rate), Created: day(c.CreatedAt), Hold: day(c.HoldUntil)}
 	if p, err := m.Partner(ctx, c.PartnerID); err == nil {
 		r.PartnerName = p.Name
@@ -1268,9 +1280,10 @@ func commissionsResource(m *partners.Manager, _ string) *filament.BaseResource[*
 	res.Table(func(t *tables.Table[*CommissionRow]) *tables.Table[*CommissionRow] {
 		return t.Columns(
 			tables.TextColumn[*CommissionRow]("partner_name").Label("Partner").Weight("bold"),
+			tables.TextColumn[*CommissionRow]("kind_label").Label("Kind"),
 			tables.TextColumn[*CommissionRow]("invoice_number").Label("Invoice").Searchable(),
 			tables.TextColumn[*CommissionRow]("customer").Label("Customer"),
-			tables.TextColumn[*CommissionRow]("net_text").Label("Commission"),
+			tables.TextColumn[*CommissionRow]("net_text").Label("Amount"),
 			tables.BadgeColumn[*CommissionRow]("status").Label("Status").Colors(commissionStatusColors),
 			tables.TextColumn[*CommissionRow]("flag").Label("Flag"),
 			tables.TextColumn[*CommissionRow]("hold").Label("Hold until"),

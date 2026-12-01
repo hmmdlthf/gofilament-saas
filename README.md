@@ -29,6 +29,11 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
   - a hold period, and clawback on refunds and credit notes;
   - manual payouts and statements, in golaravel's double-entry ledger;
   - a super admin section, and the partner's own panel.
+- **Resellers** (the platform bills):
+  - customer invitations with consent, and customers the reseller creates;
+  - ordering for customers;
+  - margin by tier discount;
+  - a reseller panel, and *Your partner* in the customer's panel.
 
 See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 
@@ -68,11 +73,12 @@ replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.26.1
 This covers phases 1 and 2 of [the SaaS billing & partners plan](https://github.com/hmmdlthf/gofilament/blob/main/docs/plans/saas-billing-and-partners.md):
 
 - phase 1, the billing core;
-- phase 2, the partner lifecycle and agents.
+- phase 2, the partner lifecycle and agents;
+- phase 3, resellers where the platform bills.
 
 The next phases add:
 
-- resellers (ordering for customers, margin, their own prices and invoices) and distributors;
+- resellers who bill their own customers, and distributors;
 - partner transfers and delegated access;
 - automated partner payouts;
 - white-label.

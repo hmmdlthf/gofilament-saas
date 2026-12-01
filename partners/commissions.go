@@ -120,22 +120,32 @@ func (m *Manager) onInvoicePaid(ctx context.Context, inv *invoice.Invoice) (*Com
 	if err != nil {
 		return nil, err
 	}
-	if p.Kind != Agent || p.Status == Terminated {
-		return nil, nil // reseller margin comes with the reseller program
+	if p.Status == Terminated {
+		return nil, nil
+	}
+	issued := inv.IssuedAt
+	if issued.IsZero() {
+		issued = paidAt
+	}
+	planID := ""
+	if s, err := m.billing.Subscription(ctx, inv.Meta["saas_subscription"]); err == nil {
+		planID = s.PlanID
+	}
+	if p.Kind == Reseller {
+		c, err := m.marginOn(ctx, p, a, cust, inv, issued, planID)
+		if err != nil || c == nil {
+			return nil, err
+		}
+		return m.earn(ctx, p, c)
+	}
+	if p.Kind != Agent {
+		return nil, nil // distributors earn on their resellers in a later phase
 	}
 	prog, err := m.Program(ctx, a.ProgramID)
 	if err != nil {
 		if prog, err = m.programOf(ctx, p); err != nil {
 			return nil, nil
 		}
-	}
-	planID := ""
-	if s, err := m.billing.Subscription(ctx, inv.Meta["saas_subscription"]); err == nil {
-		planID = s.PlanID
-	}
-	issued := inv.IssuedAt
-	if issued.IsZero() {
-		issued = paidAt
 	}
 	tierID := p.tierAt(issued)
 	rule := pickRule(prog.Rules, planID, tierID)
@@ -185,6 +195,11 @@ func (m *Manager) onInvoicePaid(ctx context.Context, inv *invoice.Invoice) (*Com
 	}
 	c.HoldUntil = c.CreatedAt.Add(prog.hold())
 	c.Test = m.testInvoice(ctx, inv)
+	return m.earn(ctx, p, c)
+}
+
+// earn stores a new commission or margin and posts it.
+func (m *Manager) earn(ctx context.Context, p *Partner, c *Commission) (*Commission, error) {
 	if err := m.create(ctx, c); err != nil {
 		if errors.Is(err, ErrDuplicate) {
 			return nil, nil // the invoice already earned (a replayed event)
@@ -221,15 +236,15 @@ func (m *Manager) account(ctx context.Context, code, name string, t ledger.Accou
 // are derived from the commission, so posting again is a no-op: call it
 // after any change, or from RepairLedger.
 func (m *Manager) syncLedger(ctx context.Context, c *Commission) error {
-	expense, err := m.account(ctx, AccountCommissionExpense, "Partner commissions", ledger.Expense)
+	expense, err := m.account(ctx, AccountCommissionExpense, "Partner commissions and margins", ledger.Expense)
 	if err != nil {
 		return err
 	}
-	pending, err := m.account(ctx, PendingAccount(c.PartnerID), "Commissions on hold: "+c.PartnerID, ledger.Liability)
+	pending, err := m.account(ctx, PendingAccount(c.PartnerID), "Earnings on hold: "+c.PartnerID, ledger.Liability)
 	if err != nil {
 		return err
 	}
-	payable, err := m.account(ctx, PayableAccount(c.PartnerID), "Commissions owed: "+c.PartnerID, ledger.Liability)
+	payable, err := m.account(ctx, PayableAccount(c.PartnerID), "Earnings owed: "+c.PartnerID, ledger.Liability)
 	if err != nil {
 		return err
 	}
@@ -247,7 +262,8 @@ func (m *Manager) syncLedger(ctx context.Context, c *Commission) error {
 		return err
 	}
 	num := payPick(c.InvoiceNumber, c.InvoiceID)
-	if err := post("commission:"+c.ID, "Commission on "+num, c.Amount, expense, pending); err != nil {
+	label := c.Label()
+	if err := post("commission:"+c.ID, label+" on "+num, c.Amount, expense, pending); err != nil {
 		return err
 	}
 	var before int64 // reversals made while pending
@@ -264,7 +280,7 @@ func (m *Manager) syncLedger(ctx context.Context, c *Commission) error {
 		}
 	}
 	if c.Status == Approved {
-		return post("commission:"+c.ID+":approve", "Commission approved on "+num, c.Amount-before, pending, payable)
+		return post("commission:"+c.ID+":approve", label+" approved on "+num, c.Amount-before, pending, payable)
 	}
 	return nil
 }
@@ -607,7 +623,7 @@ func (m *Manager) RecordPayout(ctx context.Context, req PayoutRequest) (*Payout,
 	if po.PaidAt.IsZero() {
 		po.PaidAt = now
 	}
-	payAcct, err := m.account(ctx, PayableAccount(p.ID), "Commissions owed: "+p.ID, ledger.Liability)
+	payAcct, err := m.account(ctx, PayableAccount(p.ID), "Earnings owed: "+p.ID, ledger.Liability)
 	if err != nil {
 		return nil, err
 	}
