@@ -106,8 +106,8 @@ func (c *Commission) doc() Doc {
 
 func (p *Payout) ver() *int { return &p.Version }
 func (p *Payout) doc() Doc {
-	return Doc{Kind: kindPayout, ID: p.ID, K1: p.PartnerID, K2: p.Currency, Search: lower(p.Reference, p.Method),
-		CreatedAt: p.CreatedAt}
+	return Doc{Kind: kindPayout, ID: p.ID, K1: p.PartnerID, K2: p.Currency, K3: p.PaymentPayoutID, K4: p.BatchID,
+		Search: lower(p.Reference, p.Method), CreatedAt: p.CreatedAt}
 }
 
 func (i *CustomerInvite) ver() *int { return &i.Version }

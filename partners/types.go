@@ -920,22 +920,40 @@ func (g *AccessGrant) Live(t time.Time) bool {
 	return g.Status == AccessActive && t.Before(g.ExpiresAt)
 }
 
-// Payout is money paid to a partner by hand (bank transfer, cheque). Its
-// amount comes off the partner's payable balance.
+// Payout is money paid to a partner: recorded by hand (RecordPayout, a
+// bank transfer staff made), or sent through a golaravel payout driver in
+// a batch (CreatePayoutBatches). Its amount comes off the payable balance.
 type Payout struct {
-	ID        string    `json:"id"`
-	PartnerID string    `json:"partner_id"`
-	Amount    int64     `json:"amount"`
-	Currency  string    `json:"currency"`
-	Method    string    `json:"method"`
-	Reference string    `json:"reference,omitempty"`
-	Note      string    `json:"note,omitempty"`
-	By        string    `json:"by,omitempty"`
-	LedgerTx  string    `json:"ledger_tx,omitempty"`
-	PaidAt    time.Time `json:"paid_at"`
+	ID        string `json:"id"`
+	PartnerID string `json:"partner_id"`
+	Amount    int64  `json:"amount"`
+	Currency  string `json:"currency"`
+	// Method is "bank_transfer", "cheque" ... for recorded payouts, or the
+	// payout driver ("stripe", "paypal", "manual_payout").
+	Method    string `json:"method"`
+	Reference string `json:"reference,omitempty"`
+	Note      string `json:"note,omitempty"`
+	By        string `json:"by,omitempty"`
+	LedgerTx  string `json:"ledger_tx,omitempty"`
+	// Sent payouts: the golaravel payout and batch, its status (pending,
+	// processing, paid, failed, canceled, returned) and why it failed.
+	PaymentPayoutID string `json:"payment_payout_id,omitempty"`
+	BatchID         string `json:"batch_id,omitempty"`
+	GatewayID       string `json:"gateway_id,omitempty"`
+	Status          string `json:"status,omitempty"`
+	Failure         string `json:"failure,omitempty"`
+	// State is where the money is in the ledger: "reserved" (in transit),
+	// "released" (back in the payable balance), "paid" or "returned"; Seq
+	// counts the moves, for idempotent postings.
+	State     string    `json:"state,omitempty"`
+	Seq       int       `json:"seq,omitempty"`
+	PaidAt    time.Time `json:"paid_at,omitzero"`
 	CreatedAt time.Time `json:"created_at"`
 	Version   int       `json:"version"`
 }
+
+// Done reports whether the money reached the partner.
+func (p *Payout) Done() bool { return p.PaymentPayoutID == "" || p.Status == "paid" }
 
 // Event is the payload of partner events.
 type Event struct {
@@ -954,6 +972,8 @@ type Event struct {
 	Statement *Statement
 	// InvoiceID is set on EventCustomerInvoiced.
 	InvoiceID string
+	// Payout is set on the payout events.
+	Payout *Payout
 	// Transfer and Access are set on their events.
 	Transfer *Transfer
 	Access   *AccessGrant
@@ -976,6 +996,11 @@ const (
 	EventCommissionApproved = "partners.commission.approved"
 	EventCommissionReversed = "partners.commission.reversed"
 	EventPayoutRecorded     = "partners.payout.recorded"
+	// EventPayoutUpdated fires when a sent payout changes status
+	// (Event.Payout); EventPayoutAccountReady when a partner's payout
+	// account becomes active.
+	EventPayoutUpdated      = "partners.payout.updated"
+	EventPayoutAccountReady = "partners.payout_account.ready"
 	// EventCustomerInvited fires when a reseller invites a customer
 	// (Event.CustomerInvite, Event.Link: the customer's billing page).
 	EventCustomerInvited  = "partners.customer.invited"

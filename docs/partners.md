@@ -85,6 +85,8 @@ Mail is sent from events, the same way as the rest of the app. The module fires 
 | `partners.attribution.created` / `.ended` / `.refused` | a customer was attributed, moved, or refused (self-referral, already attributed) |
 | `partners.commission.created` / `.approved` / `.reversed` | a commission was earned, approved, or partly taken back |
 | `partners.payout.recorded` | staff recorded a payout |
+| `partners.payout.updated` | a sent payout changed status: paid, failed, canceled, returned (`Event.Payout`) |
+| `partners.payout_account.ready` | a partner's payout account became active |
 | `partners.customer.invited` / `.accepted` / `.declined` | a reseller invited a customer (`Event.Link` is the customer's page), and the answer |
 | `partners.order` | a reseller ordered, changed, canceled or resumed a customer's subscription (`Event.Reason` says which) |
 | `partners.statement.issued` / `.paid` | a partner's monthly statement was issued (`Event.Link` is the pay link of a platform statement), or paid |
@@ -217,12 +219,33 @@ When every required step is done, the partner becomes `active`. Only active part
 - `Balances` reads a partner's pending and payable balances.
 - `Statement` gives the payable account's lines with opening and closing balances, for a period.
 
-### Payouts (manual)
+### Payouts
 
-- **Recording.** Staff record a payout (*Partners → Record payout*) after paying by bank transfer, cheque or another method. It comes off the payable balance.
-- **Checks.** A payout needs the payout account step done and can't be more than the balance.
-- **What's due.** `DuePayouts` lists partners at or over their program's threshold.
-- **Automated payouts** through Stripe Connect and PayPal Payouts come in a later phase. They will use golaravel's payout drivers.
+Agents and platform-billed resellers are paid in one of two ways.
+
+**Through a payout gateway** (golaravel's payout drivers: Stripe Connect, PayPal Payouts, or manual transfer):
+
+- **Setting up.** The partner sets up its account in *Payout account* (`SetUpPayoutAccount`):
+  - it picks one of the platform's payout gateways (`PayoutGateways`);
+  - it fills in what that gateway asks for (`PayoutFields`): bank details for manual transfers, an email for PayPal, nothing for Stripe.
+- **Stripe onboarding.** For Stripe, the partner finishes on Stripe's pages (*Finish at the gateway*, `PayoutOnboardingLink`).
+- **Account status.** The gateway's webhooks keep the account's status up to date, or the partner can ask with *Check status* (`SyncPayoutAccount`). An active account completes the *payout account* onboarding step, and `partners.payout_account.ready` fires.
+- **Batches.** Staff create batches (*Partner payout batches → New*, `CreatePayoutBatches`):
+  - Each run makes one draft per gateway, of every partner owed at least its program's threshold with an active account.
+  - Partners who can't be paid are listed with the reason; record a manual payout for them.
+  - The amounts move from each payable balance to *in transit* (`partner:{id}:in_transit`) at once, so they are never paid twice.
+- **Sending.** Staff review a draft, then *Approve and send* it (`SendPayoutBatch`, recording who approved) or *Cancel* it (`CancelPayoutBatch`, which returns the amounts).
+- **Payout events update the ledger** (`partners.payout.updated` fires):
+  - paid: the money goes out to cash;
+  - failed or canceled: it returns to the payable balance (a retry that succeeds takes it out again);
+  - returned (a bounced transfer): it is owed again.
+
+  Manual transfers wait for staff to mark them paid in gofilament's *Payouts* screens.
+- **Balances.** `Balances` shows pending, payable and in-transit amounts. Statements show each payout.
+
+**Recorded by hand.** Staff record a payout they made outside the system (*Partners → Record payout*, `RecordPayout`). It comes off the payable balance, needs the payout account step done, and can't be more than the balance.
+
+`DuePayouts` lists partners at or over their program's threshold.
 
 ---
 
@@ -405,7 +428,8 @@ Delegated access follows Microsoft's GDAP.
 | Acceptances | the records, with an integrity check, and countersigning |
 | Commission programs | rules, window, hold, payout threshold (agents only) |
 | Commissions | filter by status; approve, void, claw back |
-| Partner payouts | every manual payout |
+| Partner payouts | every payout, recorded or sent, with its status |
+| Partner payout batches | make draft batches of what is due; review, approve and send, or cancel (with agents or resellers) |
 | Program settings | join mode and pause per kind, reapply days, tier review, downgrade after, reseller hold and grace days, extra application fields, onboarding steps |
 | Price lists | the platform's partner costs, for everyone, a tier or a partner (with resellers or distributors) |
 | Partner statements | every statement, with its lines; record a payment; pay link (with resellers or distributors) |
@@ -465,7 +489,8 @@ Staff get *Transfers* (with a badge for disputes; let a transfer go ahead, decli
 | Agreements | read the version rendered for them; accept it (recorded with the user, IP and browser) |
 | Referral links | share links, clicks and sign-ups; add a code; turn one off (agents) |
 | Customers | referred customers with a masked name ("A*** L***"), plan and status; never their details |
-| Commissions, Payouts, Statement | their money: owed, on hold, paid |
+| Commissions, Payouts, Statement | their money: owed, on hold, paid, and each payout's status |
+| Payout account | set up how it is paid (gateway and details); finish at the gateway; check status |
 
 Widgets: what they are owed, what's on hold, customers and tier, and progress to the next tier.
 
@@ -484,5 +509,4 @@ Each of these is either for the app to do or comes in a later phase:
 - **Document uploads** on the application form.
 - **EU VAT number (VIES) validation.**
 - **Prices a platform-billed reseller may set within limits:** later.
-- **Automated payouts:** phase 6.
 - **White-label:** phase 7.

@@ -2,6 +2,21 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Automated partner payouts** (`partners`, phase 6), through golaravel's payout drivers (Stripe Connect, PayPal Payouts, manual transfer):
+  - **Accounts:** partners set up a payout account on a payout gateway (`SetUpPayoutAccount`, `PayoutFields`, `PayoutOnboardingLink`, `SyncPayoutAccount`). The gateway's account status completes the payout-account onboarding step.
+  - **Batches:** `CreatePayoutBatches` makes draft batches per gateway, of partners due at least their threshold with an active account (it also returns who was skipped and why). `SendPayoutBatch` and `CancelPayoutBatch` send or cancel them.
+  - **Ledger:**
+    - batched amounts move to `partner:{id}:in_transit` at once;
+    - payout events settle them (paid → cash; failed or canceled → back to payable; returned → owed again), with idempotent keys, and a retry after a failure is reserved again;
+    - `Balances` gains `InTransit`.
+  - **Payouts made elsewhere:** payouts sent from the payments screens are tracked too. `partners.payout.updated` and `partners.payout_account.ready` fire.
+- **Screens:**
+  - partners get *Payout account* (set up, finish at the gateway, check status) and a status on each payout;
+  - staff get *Partner payout batches* (create, review, approve and send, cancel).
+
 ## [v0.5.0] - 2026-12-01
 
 ### Added

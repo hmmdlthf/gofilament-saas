@@ -62,10 +62,14 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 	ev := events.NewDispatcher()
 	reg := payment.NewRegistry()
 	reg.Register(payment.TestDriver())
+	reg.Register(payment.ManualPayoutDriver())
 	clk := &clock{t: time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)}
 	pay := payment.NewManager(payment.Options{Registry: reg, BaseURL: "https://app.test", Events: ev})
 	if err := pay.SaveGateway(ctx, &payment.GatewayConfig{ID: "test", Driver: "test", Enabled: true,
 		Settings: map[string]string{"signing_secret": "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pay.SaveGateway(ctx, &payment.GatewayConfig{ID: "bank", Driver: "manual_payout", Name: "Bank transfer", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	inv := invoice.New(invoice.Options{Events: ev, Now: clk.now})
@@ -98,7 +102,8 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 		partners.EventCommissionCreated, "partners.partner.active", partners.EventInvited, partners.EventCustomerInvited, partners.EventOrder,
 		partners.EventStatementIssued, partners.EventCustomersAtRisk, partners.EventCustomerInvoiced,
 		partners.EventTopUp, partners.EventCardSaved, partners.EventStatementChargeFailed,
-		partners.EventTransferDisputed, partners.EventTransferCompleted, partners.EventAccessEnded} {
+		partners.EventTransferDisputed, partners.EventTransferCompleted, partners.EventAccessEnded,
+		partners.EventPayoutUpdated, partners.EventPayoutAccountReady} {
 		ev.Listen(n, func(name string) events.Listener {
 			return func(any) error { e.mu.Lock(); e.fired = append(e.fired, name); e.mu.Unlock(); return nil }
 		}(n))
@@ -781,7 +786,7 @@ func runSQL(t *testing.T, driver, dsn string) {
 		"applications": TestApplicationsAndOnboarding, "commissions": TestAgentCommissions, "refunds": TestRefundDuringHoldAndFlags,
 		"tiers": TestTiers, "reseller": TestResellerReplacesAgent, "platform_bills": TestResellerPlatformBills,
 		"partner_bills": TestPartnerBills, "distributors": TestDistributors, "partner_pay": TestPartnerTaxCardAndPrepaid,
-		"transfers": TestTransfers, "access": TestAccessGrants, "links": TestReferralLinksAndApplyForm,
+		"transfers": TestTransfers, "access": TestAccessGrants, "auto_payouts": TestAutomatedPayouts, "links": TestReferralLinksAndApplyForm,
 	} {
 		t.Run(name, fn)
 	}
@@ -1467,5 +1472,109 @@ func TestAccessGrants(t *testing.T) {
 	e.clock.add(25 * time.Hour)
 	if res := must(m.RunDue(ctx)); res.AccessExpired != 1 {
 		t.Fatalf("expired %d", res.AccessExpired)
+	}
+}
+
+func TestAutomatedPayouts(t *testing.T) {
+	e := newEnv(t, partners.Config{Agents: true})
+	ctx := context.Background()
+	m := e.m
+	must(m.SaveProgram(ctx, &partners.Program{Name: "P", Default: true, HoldDays: 30,
+		Rules: []partners.Rule{{Type: partners.Percent, Rate: 2000}}}))
+	earn := func(name, tenant string) *partners.Partner {
+		a := e.activeAgent(t, name, "rep@"+strings.ToLower(name)+".test")
+		code := must(m.Codes(ctx, a.ID))[0]
+		c := e.customer(t, tenant)
+		must(m.Attribute(ctx, partners.AttributeRequest{TenantID: tenant, Code: code.ID}))
+		s := must(e.b.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: e.pro.ID}))
+		e.payNext(t, s.ID) // 20.00 commission
+		return a
+	}
+	noAccount, viaGateway, failing := earn("Alpha", "t1"), earn("Beta", "t2"), earn("Gamma", "t3")
+	e.clock.add(31 * 24 * time.Hour)
+	must(m.RunDue(ctx))
+	// Gamma's balance becomes 1.13: the test gateway fails payouts ending in .13
+	com := e.comms(partners.CommissionQuery{PartnerID: failing.ID})[0]
+	must(m.Clawback(ctx, com.ID, 1887, "adjustment", "staff"))
+
+	// payout accounts on the test gateway (open active)
+	if gws := must(m.PayoutGateways(ctx)); len(gws) != 2 {
+		t.Fatalf("payout gateways %d", len(gws))
+	}
+	if fields := must(m.PayoutFields(ctx, "bank")); len(fields) == 0 || fields[0].Name != "account_holder" {
+		t.Fatalf("bank fields %+v", fields)
+	}
+	for _, p := range []*partners.Partner{viaGateway, failing} {
+		a := must(m.SetUpPayoutAccount(ctx, p.ID, "test", "USD", nil, "rep"))
+		if a.Status != payment.AccountActive {
+			t.Fatalf("account %s", a.Status)
+		}
+	}
+	// a draft batch of the partners with active accounts; Alpha is skipped
+	res, skipped := must2(m.CreatePayoutBatches(ctx, "January", "staff"))
+	if len(res) != 1 || len(res[0].Payouts) != 2 || len(skipped) != 1 || skipped[0].Partner.ID != noAccount.ID {
+		t.Fatalf("batches %+v skipped %+v", res, skipped)
+	}
+	if b := e.balance(t, viaGateway.ID); b.Payable != 0 || b.InTransit != 2000 {
+		t.Fatalf("reserved %+v", b)
+	}
+	if again, _ := must2(m.CreatePayoutBatches(ctx, "again", "staff")); len(again) != 0 {
+		t.Fatalf("paid twice: %+v", again)
+	}
+	if _, err := m.SendPayoutBatch(ctx, res[0].Batch.ID, ""); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("send without approver: %v", err)
+	}
+	must(m.SendPayoutBatch(ctx, res[0].Batch.ID, "cfo"))
+	// Gamma's payout failed at once: back in its balance
+	if b := e.balance(t, failing.ID); b.Payable != 113 || b.InTransit != 0 {
+		t.Fatalf("failed payout %+v", b)
+	}
+	// Beta's is paid when the gateway says so
+	bp := must(m.BatchPayouts(ctx, res[0].Batch.ID))
+	var beta *partners.Payout
+	for _, p := range bp {
+		if p.PartnerID == viaGateway.ID {
+			beta = p
+		}
+	}
+	po := must(e.pay.Payout(payment.ForPlatform(ctx), beta.PaymentPayoutID))
+	must(e.pay.HandleWebhook(ctx, "test", httptest.NewRequest("POST", "/", nil), payment.TestWebhookBody("s", po.GatewayRef, "paid")))
+	beta = must(m.Payout(ctx, beta.ID))
+	if beta.Status != "paid" || !beta.Done() || beta.PaidAt.IsZero() {
+		t.Fatalf("paid %+v", beta)
+	}
+	if b := e.balance(t, viaGateway.ID); b.Payable != 0 || b.InTransit != 0 {
+		t.Fatalf("after paying %+v", b)
+	}
+	st := must(m.Statement(ctx, viaGateway.ID, "USD", time.Time{}, e.clock.now().Add(time.Hour)))
+	if st.Closing != 0 || !strings.Contains(fmt.Sprint(st.Lines), "Payout") {
+		t.Fatalf("statement %+v", st)
+	}
+	// a returned payout (a bounced transfer) is owed again
+	must(e.pay.HandleWebhook(ctx, "test", httptest.NewRequest("POST", "/", nil), payment.TestWebhookBody("s", po.GatewayRef, "returned")))
+	if b := e.balance(t, viaGateway.ID); b.Payable != 2000 || b.InTransit != 0 {
+		t.Fatalf("returned %+v", b)
+	}
+	// manual transfers: Alpha gives bank details; a canceled batch gives the money back
+	must(m.SetUpPayoutAccount(ctx, noAccount.ID, "bank", "USD", map[string]string{"account_holder": "Alpha Ltd", "iban": "GB00TEST"}, "rep"))
+	res, _ = must2(m.CreatePayoutBatches(ctx, "February", "staff"))
+	var bank string
+	for _, r := range res {
+		if r.Batch.GatewayID == "bank" {
+			bank = r.Batch.ID
+		}
+	}
+	if len(res) != 2 || bank == "" {
+		t.Fatalf("batches %+v", res)
+	}
+	if b := e.balance(t, noAccount.ID); b.InTransit != 2000 {
+		t.Fatalf("reserved %+v", b)
+	}
+	must(m.CancelPayoutBatch(ctx, bank, "staff"))
+	if b := e.balance(t, noAccount.ID); b.Payable != 2000 || b.InTransit != 0 {
+		t.Fatalf("canceled %+v", b)
+	}
+	if e.count(partners.EventPayoutUpdated) == 0 {
+		t.Fatal("no payout events")
 	}
 }

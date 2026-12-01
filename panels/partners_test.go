@@ -538,3 +538,66 @@ func TestPartnerPaymentScreens(t *testing.T) {
 		t.Fatal("another org sees payment")
 	}
 }
+
+func TestPayoutScreens(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	pay := a.b.Payments()
+	a.ok(t, "central", "", "PUT", "partner-settings/settings", map[string]any{"join_agent": "open"})
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "agent", "key": "partner", "title": "Terms", "body": "x"})
+	a.ok(t, "central", "", "POST", "partner-programs", map[string]any{"name": "P", "default": true,
+		"rule_items": []any{map[string]any{"type": "percent", "rate": "25", "duration": "lifetime"}}})
+	p, _ := m.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Agency", Email: "me@agency.test", Country: "US", Address: "1 St"})
+	p, _ = m.Approve(ctx, p.ID, partners.ApproveRequest{})
+	cur, _ := m.CurrentAgreements(ctx, p)
+	a.ok(t, "partner", p.TenantID, "POST", "partner-agreements/"+cur[0].ID+"/actions/accept", nil)
+	// the agent sets up payouts: the account is ready, onboarding is done
+	_, acct := a.call(t, "partner", p.TenantID, "GET", "partner-payout-account", nil)
+	if !strings.Contains(acct, "Not set up") {
+		t.Fatalf("account: %s", acct)
+	}
+	a.ok(t, "partner", p.TenantID, "POST", "partner-payout-account/"+p.ID+"/actions/setup", map[string]any{"gateway_id": "test", "currency": "USD"})
+	if p, _ = m.Partner(ctx, p.ID); p.Status != partners.Active || p.PayoutAccountID == "" {
+		t.Fatalf("after setting up payouts: %s %q", p.Status, p.PayoutAccountID)
+	}
+	if _, acct = a.call(t, "partner", p.TenantID, "GET", "partner-payout-account", nil); !strings.Contains(acct, "Ready") {
+		t.Fatalf("account: %s", acct)
+	}
+	// it earns 25.00, approved early
+	code, _ := m.Codes(ctx, p.ID)
+	c, _ := a.b.EnsureCustomer(ctx, saas.Customer{TenantID: "acme", Name: "Acme", Email: "it@acme.test"})
+	if _, err := m.Attribute(ctx, partners.AttributeRequest{TenantID: "acme", Code: code[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := a.b.SavePlan(ctx, &saas.Plan{Key: "pro", Name: "Pro"})
+	price, _ := a.b.CreatePrice(ctx, saas.Price{PlanID: plan.ID, Currency: "USD", Amount: 10000, Collection: saas.CollectInvoice})
+	s, _ := a.b.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: price.ID})
+	if _, err := a.inv.RecordPayment(invoice.ForPlatform(ctx), s.LatestInvoiceID, invoice.PaymentRecord{Ref: "b", Amount: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	com, _, _ := m.Commissions(ctx, partners.CommissionQuery{PartnerID: p.ID})
+	a.ok(t, "central", "", "POST", "partner-commissions/"+com[0].ID+"/actions/approve", nil)
+	// staff batch and send it
+	a.ok(t, "central", "", "POST", "partner-payout-batches", map[string]any{"note": "December"})
+	if code, out := a.call(t, "central", "", "POST", "partner-payout-batches", map[string]any{"note": "again"}); code != 422 ||
+		!strings.Contains(out, "Nobody") {
+		t.Fatalf("second batch: %d %s", code, out)
+	}
+	batches, _, _ := m.PayoutBatches(ctx, 1, 10)
+	if _, v := a.call(t, "central", "", "GET", "partner-payout-batches/"+batches[0].ID, nil); !strings.Contains(v, "Agency: USD 25.00") {
+		t.Fatalf("batch view: %s", v)
+	}
+	a.ok(t, "central", "", "POST", "partner-payout-batches/"+batches[0].ID+"/actions/send", nil)
+	if _, list := a.call(t, "partner", p.TenantID, "GET", "partner-payouts", nil); !strings.Contains(list, "On its way") {
+		t.Fatalf("payouts: %s", list)
+	}
+	pos, _ := m.BatchPayouts(ctx, batches[0].ID)
+	po, _ := pay.Payout(payment.ForPlatform(ctx), pos[0].PaymentPayoutID)
+	if _, err := pay.HandleWebhook(ctx, "test", httptest.NewRequest("POST", "/", nil), payment.TestWebhookBody("s", po.GatewayRef, "paid")); err != nil {
+		t.Fatal(err)
+	}
+	if _, list := a.call(t, "partner", p.TenantID, "GET", "partner-payouts", nil); !strings.Contains(list, `"status_text":"Paid"`) {
+		t.Fatalf("payouts after paying: %s", list)
+	}
+}

@@ -41,7 +41,9 @@ type PartnerAdminResources struct {
 	// Transfers and Access are there with resellers.
 	Transfers *filament.BaseResource[*TransferRow]
 	Access    *filament.BaseResource[*AccessRow]
-	Dashboard *widgets.StatsOverviewWidget
+	// PayoutBatches are there with agents or resellers.
+	PayoutBatches *filament.BaseResource[*PayoutBatchRow]
+	Dashboard     *widgets.StatsOverviewWidget
 }
 
 // PartnersAdmin adds the partner program screens to the super admin panel:
@@ -65,6 +67,10 @@ func PartnersAdmin(p *filament.Panel, m *partners.Manager) PartnerAdminResources
 		r.Statements = statementsResource(m, "partner-statements", "Partner statements", PartnersGroup, 10,
 			func(*filament.Context) (partners.StatementQuery, bool) { return partners.StatementQuery{}, true }, true)
 		p.Resource(r.PriceLists).Resource(r.Statements)
+	}
+	if m.Enabled(partners.Agent) || m.Enabled(partners.Reseller) {
+		r.PayoutBatches = payoutBatchesResource(m)
+		p.Resource(r.PayoutBatches)
 	}
 	if m.Enabled(partners.Reseller) {
 		r.Transfers, r.Access = transfersResource(m), accessResource(m)
@@ -1474,10 +1480,11 @@ type PayoutRow struct {
 	PartnerName string `json:"partner_name"`
 	AmountText  string `json:"amount_text"`
 	Paid        string `json:"paid"`
+	StatusText  string `json:"status_text"`
 }
 
 func payoutRow(ctx context.Context, m *partners.Manager, p *partners.Payout) *PayoutRow {
-	r := &PayoutRow{Payout: p, AmountText: payment.FormatMoney(p.Amount, p.Currency), Paid: day(p.PaidAt)}
+	r := &PayoutRow{Payout: p, AmountText: payment.FormatMoney(p.Amount, p.Currency), Paid: day(p.PaidAt), StatusText: payoutStatusText(p)}
 	if pt, err := m.Partner(ctx, p.PartnerID); err == nil {
 		r.PartnerName = pt.Name
 	}
@@ -1498,6 +1505,8 @@ func payoutsResource(m *partners.Manager, _ string) *filament.BaseResource[*Payo
 			tables.TextColumn[*PayoutRow]("partner_name").Label("Partner").Weight("bold"),
 			tables.TextColumn[*PayoutRow]("amount_text").Label("Amount"),
 			tables.TextColumn[*PayoutRow]("method").Label("Paid by"),
+			tables.BadgeColumn[*PayoutRow]("status_text").Label("Status").
+				Colors(map[string]string{"Paid": "success", "On its way": "info", "Waiting to be sent": "warning", "Returned": "danger", "Canceled": "gray"}),
 			tables.TextColumn[*PayoutRow]("reference").Label("Reference").Searchable(),
 			tables.TextColumn[*PayoutRow]("paid").Label("Paid"),
 			tables.TextColumn[*PayoutRow]("by").Label("Recorded by"),
