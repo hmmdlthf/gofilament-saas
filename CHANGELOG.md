@@ -2,7 +2,7 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v0.6.0] - 2026-12-01
 
 ### Added
 - **Automated partner payouts** (`partners`, phase 6), through golaravel's payout drivers (Stripe Connect, PayPal Payouts, manual transfer):
