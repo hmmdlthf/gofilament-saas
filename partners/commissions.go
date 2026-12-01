@@ -111,6 +111,22 @@ func (m *Manager) subscribeEvents() {
 		}
 		return nil
 	})
+	m.listen(payment.EventPayoutUpdated, func(p any) error {
+		if e, ok := p.(payment.PayoutStatusEvent); ok && e.Payout != nil && e.Payout.Metadata["partner"] != "" {
+			if err := m.onPayoutEvent(bg, e.Payout); err != nil {
+				m.log.Error("partners: payout", "payout", e.Payout.ID, "error", err)
+			}
+		}
+		return nil
+	})
+	m.listen(payment.EventPayoutAccountUpdated, func(p any) error {
+		if e, ok := p.(payment.PayoutAccountEvent); ok && e.Account != nil {
+			if err := m.onPayoutAccount(bg, e.Account); err != nil {
+				m.log.Error("partners: payout account", "account", e.Account.ID, "error", err)
+			}
+		}
+		return nil
+	})
 	m.listen("payment_method.active", func(p any) error {
 		if e, ok := p.(payment.MethodEvent); ok && e.Method != nil && e.Method.Metadata["partner_card"] != "" {
 			if err := m.onPartnerCard(bg, e.Method); err != nil {
@@ -608,15 +624,17 @@ type Balance struct {
 	Pending  int64  `json:"pending"`
 	// Payable may be negative after a clawback; it is carried forward.
 	Payable int64 `json:"payable"`
+	// InTransit is in payouts sent and not yet paid.
+	InTransit int64 `json:"in_transit"`
 }
 
 // Balances returns a partner's balances per currency.
 func (m *Manager) Balances(ctx context.Context, partnerID string) ([]Balance, error) {
 	by := map[string]*Balance{}
 	for _, acct := range []struct {
-		code    string
-		payable bool
-	}{{PendingAccount(partnerID), false}, {PayableAccount(partnerID), true}} {
+		code string
+		kind int // 0 pending, 1 payable, 2 in transit
+	}{{PendingAccount(partnerID), 0}, {PayableAccount(partnerID), 1}, {InTransitAccount(partnerID), 2}} {
 		a, err := m.ledger.AccountByCode(lctx(ctx), acct.code)
 		if errors.Is(err, ledger.ErrNotFound) {
 			continue
@@ -634,10 +652,13 @@ func (m *Manager) Balances(ctx context.Context, partnerID string) ([]Balance, er
 				x = &Balance{Currency: b.Currency}
 				by[b.Currency] = x
 			}
-			if acct.payable {
-				x.Payable = b.Normal
-			} else {
+			switch acct.kind {
+			case 0:
 				x.Pending = b.Normal
+			case 1:
+				x.Payable = b.Normal
+			default:
+				x.InTransit = b.Normal
 			}
 		}
 	}

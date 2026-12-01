@@ -40,6 +40,7 @@ type AgentResources struct {
 	Commissions *filament.BaseResource[*CommissionRow]
 	Payouts     *filament.BaseResource[*PayoutRow]
 	Statement   *filament.BaseResource[*StatementRow]
+	Account     *filament.BaseResource[*PayoutAccountRow]
 	Stats       *widgets.StatsOverviewWidget
 	Progress    *widgets.ProgressWidget
 }
@@ -58,12 +59,13 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 	group := payment.Pick(o.NavigationGroup, "Partner program")
 	c := commonScreens(m, o, group)
 	r := AgentResources{Program: c.program, Agreements: c.agreements, Codes: myCodes(m, o, group), Customers: myCustomers(m, o, group),
-		Commissions: c.commissions, Payouts: c.payouts, Statement: c.statement, Stats: c.stats, Progress: c.progress}
+		Commissions: c.commissions, Payouts: c.payouts, Statement: c.statement, Stats: c.stats, Progress: c.progress,
+		Account: myPayoutAccount(m, o, group)}
 	p.Resource(r.Program).Resource(r.Agreements)
 	if m.Enabled(partners.Agent) {
 		p.Resource(r.Codes)
 	}
-	p.Resource(r.Customers).Resource(r.Commissions).Resource(r.Payouts).Resource(r.Statement)
+	p.Resource(r.Customers).Resource(r.Commissions).Resource(r.Payouts).Resource(r.Statement).Resource(r.Account)
 	p.Widgets(r.Stats, r.Progress)
 	return r
 }

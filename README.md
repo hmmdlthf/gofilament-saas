@@ -27,7 +27,7 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
   - self-referral checks;
   - commission programs and rules (percent or flat; first payment, recurring or lifetime);
   - a hold period, and clawback on refunds and credit notes;
-  - manual payouts and statements, in golaravel's double-entry ledger;
+  - automated payouts through Stripe Connect, PayPal Payouts or manual transfer, reviewed in batches, plus statements, all in golaravel's double-entry ledger;
   - a super admin section, and the partner's own panel.
 - **Resellers** (the platform bills):
   - customer invitations with consent, and customers the reseller creates;
@@ -84,9 +84,9 @@ This covers phases 1 and 2 of [the SaaS billing & partners plan](https://github.
 - phase 2, the partner lifecycle and agents;
 - phase 3, resellers where the platform bills;
 - phase 4, resellers who bill their own customers, and distributors;
-- phase 5, changing partner and delegated access.
+- phase 5, changing partner and delegated access;
+- phase 6, automated partner payouts.
 
 The next phases add:
 
-- automated partner payouts;
 - white-label.
