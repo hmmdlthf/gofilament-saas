@@ -1495,7 +1495,13 @@ func TestAccessGrants(t *testing.T) {
 		!d.ExpiresAt.Equal(e.clock.now().Add(12*time.Hour).Truncate(time.Second)) {
 		t.Fatalf("delegation %+v", d)
 	}
-	if _, err := m.VerifyDelegation(ctx, tok[:len(tok)-1]+"0"); err == nil {
+	// change the signature's last character (to a different one: setting
+	// it to a fixed character left the token as it was 1 run in 64)
+	last := "0"
+	if strings.HasSuffix(tok, last) {
+		last = "1"
+	}
+	if _, err := m.VerifyDelegation(ctx, tok[:len(tok)-1]+last); err == nil {
 		t.Fatal("tampered token")
 	}
 	// a suspended partner can't act; reactivated, it can
