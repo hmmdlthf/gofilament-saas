@@ -24,6 +24,8 @@ const (
 	kindPriceList   = "price_list"
 	kindCharge      = "charge"
 	kindStatement   = "statement"
+	kindTransfer    = "transfer"
+	kindAccess      = "access"
 )
 
 // record is a type kept as a Doc.
@@ -135,6 +137,29 @@ func (s *Statement) doc() Doc {
 		Search: lower(s.InvoiceNumber, s.Month), CreatedAt: s.CreatedAt}
 	if s.Status == StatementOpen {
 		d.Due = s.DueAt
+	}
+	return d
+}
+
+func (t *Transfer) ver() *int { return &t.Version }
+func (t *Transfer) doc() Doc {
+	d := Doc{Kind: kindTransfer, ID: t.ID, K1: t.TenantID, K2: string(t.Status), K3: "from:" + t.FromPartnerID, K4: "to:" + t.ToPartnerID,
+		Search: lower(t.CustomerLabel, t.TenantID), CreatedAt: t.CreatedAt}
+	if t.Open() {
+		d.Uniq = "open:" + t.TenantID // one open transfer per customer
+	}
+	if t.Status == TransferScheduled {
+		d.Due = t.EffectiveAt
+	}
+	return d
+}
+
+func (g *AccessGrant) ver() *int { return &g.Version }
+func (g *AccessGrant) doc() Doc {
+	d := Doc{Kind: kindAccess, ID: g.ID, K1: g.PartnerID, K2: string(g.Status), K3: g.TenantID, Search: lower(g.Role, g.TenantID),
+		CreatedAt: g.CreatedAt}
+	if g.Status == AccessActive {
+		d.Due = g.ExpiresAt
 	}
 	return d
 }

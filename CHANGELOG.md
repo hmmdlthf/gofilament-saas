@@ -2,6 +2,27 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Changing partner** (`partners`, phase 5):
+  - **Requests:** the customer goes direct, a reseller asks to take a customer over (consent needed), or staff move one or all of a partner's customers.
+  - **Disputes:** the old partner can dispute; staff resolve the dispute.
+  - **Timing:** a move happens at the next renewal (completed before it, via the new `Billing.BeforeRenewal`) or immediately, with the period split between the partners.
+  - **On completion:** the partner of record, billing and the old partner's access all move.
+- **Delegated admin access (GDAP-style):**
+  - resellers ask for a role for some days; customers approve, decline or revoke;
+  - access expires, and ends on a change of partner or termination;
+  - signed tokens (`DelegationToken` / `VerifyDelegation`).
+  - `panels.DelegatedAccess` wires the customers' panel to gofilament's new `Panel.DelegatedAccess`, and resellers get *Open their panel*.
+- **Screens:**
+  - Reseller: Transfers and Customer access, plus *Ask for access* and *Open their panel* on customers.
+  - Customer: transfers and access in *Your partner*, and *Leave this partner*.
+  - Staff: Transfers and Delegated access, *Move all customers*, and the immediate-transfer and access-length settings.
+
+### Changed
+- Requires gofilament v1.58.0 (delegated sessions).
+
 ## [v0.4.0] - 2026-12-01
 
 ### Added

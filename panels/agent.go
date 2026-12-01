@@ -25,6 +25,10 @@ type AgentOptions struct {
 	PartnerOf func(ctx *filament.Context) (*partners.Partner, error)
 	// NavigationGroup of the screens; default "Partner program".
 	NavigationGroup string
+	// OpenCustomer builds the link that opens a customer's panel with a
+	// delegated access token (what DelegatedAccess returns). Without it
+	// resellers can ask for access but not open the panel.
+	OpenCustomer func(token string) string
 }
 
 // AgentResources are an agent's (or any partner's) own screens.

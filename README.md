@@ -39,6 +39,9 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
   - monthly consolidated statements, credit limits and overdue suspension;
   - the reseller's own prices, invoices and gateway;
   - a distributor panel.
+- **Changing partner and delegated access:**
+  - transfers with consent, disputes and effective dates;
+  - GDAP-style access to customers' panels, approved by the customer and time-limited.
 
 See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 
@@ -80,10 +83,10 @@ This covers phases 1 and 2 of [the SaaS billing & partners plan](https://github.
 - phase 1, the billing core;
 - phase 2, the partner lifecycle and agents;
 - phase 3, resellers where the platform bills;
-- phase 4, resellers who bill their own customers, and distributors.
+- phase 4, resellers who bill their own customers, and distributors;
+- phase 5, changing partner and delegated access.
 
 The next phases add:
 
-- partner transfers and delegated access;
 - automated partner payouts;
 - white-label.

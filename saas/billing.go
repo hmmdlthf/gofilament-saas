@@ -78,6 +78,16 @@ type Billing struct {
 	returnURL func(c *Customer) string
 	now       func() time.Time
 	log       *slog.Logger
+	// beforeRenewal hooks run before a period is renewed (BeforeRenewal).
+	beforeRenewal []func(ctx context.Context, s *Subscription)
+}
+
+// BeforeRenewal registers fn to run before each renewal, with the
+// subscription as it is; the renewal then reloads it, so fn may change it
+// (the partner module completes a transfer due at the renewal, which can
+// change who the new period is billed to).
+func (b *Billing) BeforeRenewal(fn func(ctx context.Context, s *Subscription)) {
+	b.beforeRenewal = append(b.beforeRenewal, fn)
 }
 
 // New returns Billing and starts listening for payment and invoice events.
@@ -1042,6 +1052,18 @@ func (b *Billing) process(ctx context.Context, id string, now time.Time) (*Subsc
 // renew starts the next period: a scheduled change applies, the period is
 // invoiced and (for cards) charged.
 func (b *Billing) renew(ctx context.Context, s *Subscription) (*Subscription, error) {
+	if len(b.beforeRenewal) > 0 {
+		for _, fn := range b.beforeRenewal {
+			fn(ctx, s)
+		}
+		var err error
+		if s, err = b.store.Subscription(ctx, s.ID); err != nil {
+			return nil, err
+		}
+		if !s.Status.Live() {
+			return s, nil
+		}
+	}
 	c, err := b.store.Customer(ctx, s.CustomerID)
 	if err != nil {
 		return nil, err

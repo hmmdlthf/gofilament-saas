@@ -563,6 +563,8 @@ type DueResult struct {
 	TiersReviewed int
 	Statements    int
 	Suspended     int
+	Transfers     int
+	AccessExpired int
 }
 
 // RunDue approves commissions whose hold ended, issues last month's partner
@@ -587,6 +589,12 @@ func (m *Manager) RunDue(ctx context.Context) (DueResult, error) {
 		if r.Suspended, err = m.enforceOverdue(ctx); err != nil {
 			return r, err
 		}
+	}
+	if r.Transfers, err = m.completeDue(ctx); err != nil {
+		return r, err
+	}
+	if r.AccessExpired, err = m.expireAccess(ctx); err != nil {
+		return r, err
 	}
 	r.TiersReviewed, err = m.ReviewTiers(ctx, false)
 	return r, err

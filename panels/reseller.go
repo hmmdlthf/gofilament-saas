@@ -32,6 +32,8 @@ type ResellerResources struct {
 	Bills            *filament.BaseResource[*StatementRowView]
 	CustomerInvoices *filament.BaseResource[*CustomerInvoiceRow]
 	Payment          *filament.BaseResource[*PaymentRow]
+	Transfers        *filament.BaseResource[*TransferRow]
+	Access           *filament.BaseResource[*AccessRow]
 	Stats            *widgets.StatsOverviewWidget
 	Progress         *widgets.ProgressWidget
 }
@@ -69,7 +71,8 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 		Resource(r.Earnings).Resource(r.Payouts).Resource(r.Statement).Resource(r.MyPrices).Resource(r.Bills).
 		Resource(r.CustomerInvoices)
 	r.Payment = myPayment(m, o, group)
-	p.Resource(r.Payment)
+	r.Transfers, r.Access = myTransfers(m, o, group), myAccess(m, o, group)
+	p.Resource(r.Payment).Resource(r.Transfers).Resource(r.Access)
 	p.Widgets(r.Stats, r.Progress)
 	return r
 }
@@ -87,6 +90,7 @@ type ResellerCustomerRow struct {
 	Status       string `json:"status"`
 	Renews       string `json:"renews"`
 	SubID        string `json:"subscription_id"`
+	OpenLink     string `json:"open_link,omitempty"`
 	PayLink      string `json:"pay_link"`
 	EndsAtPeriod bool   `json:"cancel_at_period_end"`
 }
@@ -221,6 +225,10 @@ func resellerCustomers(m *partners.Manager, o AgentOptions, group string) *filam
 			tables.Action[*ResellerCustomerRow]("pay").Label("Pay link").Icon("heroicon-link").
 				Visible(func(r *ResellerCustomerRow) bool { return r.PayLink != "" }).
 				URL(func(r *ResellerCustomerRow) string { return r.PayLink }),
+			requestAccessAction(m, o),
+			tables.Action[*ResellerCustomerRow]("open").Label("Open their panel").Icon("heroicon-arrow-top-right-on-square").
+				Visible(func(r *ResellerCustomerRow) bool { return r.OpenLink != "" }).
+				URL(func(r *ResellerCustomerRow) string { return r.OpenLink }),
 		)
 	})
 	res.Form(func(f *forms.Form) *forms.Form {
@@ -268,6 +276,7 @@ func resellerCustomers(m *partners.Manager, o AgentOptions, group string) *filam
 		q := strings.ToLower(strings.TrimSpace(search))
 		for _, rc := range list {
 			r := resellerCustomerRow(ctx.GoContext(), b, rc)
+			r.OpenLink = openLink(ctx, m, o, p.ID, r.ID)
 			if q == "" || strings.Contains(strings.ToLower(r.Name+" "+r.Email), q) {
 				rows = append(rows, r)
 			}
@@ -286,7 +295,9 @@ func resellerCustomers(m *partners.Manager, o AgentOptions, group string) *filam
 		rc := partners.ResellerCustomer{Attribution: a}
 		rc.Customer, _ = b.CustomerByTenant(ctx.GoContext(), id)
 		rc.Subscription, _ = b.LiveSubscription(ctx.GoContext(), id)
-		return resellerCustomerRow(ctx.GoContext(), b, rc), nil
+		r := resellerCustomerRow(ctx.GoContext(), b, rc)
+		r.OpenLink = openLink(ctx, m, o, p.ID, id)
+		return r, nil
 	})
 	return res
 }
@@ -432,6 +443,9 @@ func CustomerPartner(p *filament.Panel, m *partners.Manager, opts ...CustomerOpt
 		if tenant == "" {
 			return nil, nil
 		}
+		if filament.DelegationOf(ctx) != nil {
+			return nil, nil // a partner acting here doesn't manage its own access
+		}
 		c := ctx.GoContext()
 		var out []*PartnerLinkRow
 		if a, err := m.AttributionFor(c, tenant); err == nil {
@@ -451,7 +465,7 @@ func CustomerPartner(p *filament.Panel, m *partners.Manager, opts ...CustomerOpt
 			}
 			out = append(out, row)
 		}
-		return out, nil
+		return partnerLinkExtras(ctx, m, tenant, out), nil
 	}
 	group := payment.Pick(o.NavigationGroup, "Billing")
 	res := readOnly(filament.NewResource[*PartnerLinkRow]("billing-partner").
@@ -492,7 +506,7 @@ func CustomerPartner(p *filament.Panel, m *partners.Manager, opts ...CustomerOpt
 			tables.BadgeColumn[*PartnerLinkRow]("state").Label("").Colors(map[string]string{"Your partner": "success", "Invitation": "info"}),
 			tables.TextColumn[*PartnerLinkRow]("message").Label("Message"),
 			tables.TextColumn[*PartnerLinkRow]("since").Label("Since"),
-		).Actions(
+		).Actions(append([]*tables.TableAction[*PartnerLinkRow]{
 			tables.Action[*PartnerLinkRow]("accept").Label("Accept").Icon("heroicon-check").Color("success").
 				Visible(func(r *PartnerLinkRow) bool { return r.Kind == "invitation" }).
 				RequiresConfirmation().ModalHeading("Make them your partner").
@@ -501,7 +515,7 @@ func CustomerPartner(p *filament.Panel, m *partners.Manager, opts ...CustomerOpt
 			tables.Action[*PartnerLinkRow]("decline").Label("Decline").Icon("heroicon-x-mark").Color("danger").
 				Visible(func(r *PartnerLinkRow) bool { return r.Kind == "invitation" }).
 				Handle(answer(false)).SuccessMessage("Declined"),
-		)
+		}, customerTransferActions(m, o)...)...)
 	})
 	res.OnList(func(ctx *filament.Context, _, _, _ string, page, perPage int, _ map[string]string) ([]*PartnerLinkRow, int, error) {
 		list, err := rows(ctx)
@@ -521,4 +535,25 @@ func CustomerPartner(p *filament.Panel, m *partners.Manager, opts ...CustomerOpt
 	})
 	p.Resource(res)
 	return res
+}
+
+// openLink is the link that opens a customer's panel with the reseller's
+// active access, for the signed-in partner user ("" without one).
+func openLink(fc *filament.Context, m *partners.Manager, o AgentOptions, partnerID, tenantID string) string {
+	if o.OpenCustomer == nil {
+		return ""
+	}
+	ctx := fc.GoContext()
+	gs, _, err := m.AccessGrants(ctx, partners.AccessQuery{PartnerID: partnerID, TenantID: tenantID, Status: partners.AccessActive})
+	if err != nil {
+		return ""
+	}
+	for _, g := range gs {
+		if g.Live(m.Now()) {
+			if tok, err := m.DelegationToken(ctx, g.ID, delegateOf(fc)); err == nil {
+				return o.OpenCustomer(tok)
+			}
+		}
+	}
+	return ""
 }

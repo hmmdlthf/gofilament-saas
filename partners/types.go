@@ -342,6 +342,12 @@ type Settings struct {
 	// EventCustomersAtRisk asks staff to move them (default 14).
 	PartnerGraceDays  int `json:"partner_grace_days,omitempty"`
 	CustomerGraceDays int `json:"customer_grace_days,omitempty"`
+	// AllowImmediateTransfers lets transfers take effect at once (the
+	// current period split between the partners) when staff approve it;
+	// otherwise they wait for the next renewal.
+	AllowImmediateTransfers bool `json:"allow_immediate_transfers,omitempty"`
+	// MaxAccessDays caps a delegated access grant (default 90).
+	MaxAccessDays int `json:"max_access_days,omitempty"`
 	// FreeEmailDomains are not used for duplicate and self-referral checks
 	// by domain (gmail.com, ...). Default a short list of common ones.
 	FreeEmailDomains []string  `json:"free_email_domains,omitempty"`
@@ -581,6 +587,8 @@ const (
 	SourceInvitation Source = "invitation"
 	// SourceCreated: the reseller created the customer.
 	SourceCreated Source = "created"
+	// SourceTransfer: the customer moved to the partner from another.
+	SourceTransfer Source = "transfer"
 )
 
 // Attribution links a customer tenant to its partner of record for a
@@ -822,6 +830,96 @@ type Statement struct {
 	Version       int       `json:"version"`
 }
 
+// TransferStatus is where a change of partner stands.
+type TransferStatus string
+
+const (
+	// TransferRequested: waiting for the customer's consent.
+	TransferRequested TransferStatus = "requested"
+	// TransferScheduled: consented; it happens at EffectiveAt.
+	TransferScheduled TransferStatus = "scheduled"
+	// TransferDisputed: the old partner raised a dispute; staff decide.
+	TransferDisputed  TransferStatus = "disputed"
+	TransferCompleted TransferStatus = "completed"
+	TransferDeclined  TransferStatus = "declined"
+	TransferCanceled  TransferStatus = "canceled"
+)
+
+// Transfer moves a customer from one partner (or direct billing, "") to
+// another (or to direct billing, ""). The customer consents; the old
+// partner is told and can dispute but not block it; it takes effect at the
+// next renewal, or at once when staff allow it (the current period is
+// then split between the two partners).
+type Transfer struct {
+	ID            string         `json:"id"`
+	TenantID      string         `json:"tenant_id"`
+	CustomerLabel string         `json:"customer_label,omitempty"`
+	FromPartnerID string         `json:"from_partner_id,omitempty"`
+	ToPartnerID   string         `json:"to_partner_id,omitempty"`
+	Status        TransferStatus `json:"status"`
+	// RequestedBy is "customer", "partner" (the new one) or "staff".
+	RequestedBy string `json:"requested_by"`
+	Requester   string `json:"requester,omitempty"`
+	Immediate   bool   `json:"immediate,omitempty"`
+	// EffectiveAt is set on consent: the subscription's period end, or now.
+	EffectiveAt time.Time `json:"effective_at,omitzero"`
+	ConsentBy   string    `json:"consent_by,omitempty"`
+	ConsentAt   time.Time `json:"consent_at,omitzero"`
+	Dispute     string    `json:"dispute,omitempty"`
+	DisputedAt  time.Time `json:"disputed_at,omitzero"`
+	Resolution  string    `json:"resolution,omitempty"`
+	CompletedAt time.Time `json:"completed_at,omitzero"`
+	Note        string    `json:"note,omitempty"`
+	Log         []LogLine `json:"log,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	Version     int       `json:"version"`
+}
+
+// Open reports whether the transfer can still happen.
+func (t *Transfer) Open() bool {
+	return t.Status == TransferRequested || t.Status == TransferScheduled || t.Status == TransferDisputed
+}
+
+// AccessStatus is where a delegated access grant stands.
+type AccessStatus string
+
+const (
+	AccessRequested AccessStatus = "requested"
+	AccessActive    AccessStatus = "active"
+	AccessDeclined  AccessStatus = "declined"
+	AccessRevoked   AccessStatus = "revoked"
+	AccessExpired   AccessStatus = "expired"
+)
+
+// AccessGrant is a partner's delegated admin access to a customer's panel
+// (GDAP-style): a role, for a number of days, approved by the customer and
+// revocable at any time. It ends by itself at ExpiresAt, and when the
+// customer changes partner or the partner is terminated.
+type AccessGrant struct {
+	ID        string       `json:"id"`
+	PartnerID string       `json:"partner_id"`
+	TenantID  string       `json:"tenant_id"`
+	Role      string       `json:"role"`
+	Days      int          `json:"days"`
+	Note      string       `json:"note,omitempty"`
+	Status    AccessStatus `json:"status"`
+	// RequestedBy and ApprovedBy are users (partner side, customer side).
+	RequestedBy string    `json:"requested_by,omitempty"`
+	ApprovedBy  string    `json:"approved_by,omitempty"`
+	ApprovedAt  time.Time `json:"approved_at,omitzero"`
+	ExpiresAt   time.Time `json:"expires_at,omitzero"`
+	EndedBy     string    `json:"ended_by,omitempty"`
+	EndedAt     time.Time `json:"ended_at,omitzero"`
+	EndReason   string    `json:"end_reason,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	Version     int       `json:"version"`
+}
+
+// Live reports whether the grant gives access at t.
+func (g *AccessGrant) Live(t time.Time) bool {
+	return g.Status == AccessActive && t.Before(g.ExpiresAt)
+}
+
 // Payout is money paid to a partner by hand (bank transfer, cheque). Its
 // amount comes off the partner's payable balance.
 type Payout struct {
@@ -856,6 +954,9 @@ type Event struct {
 	Statement *Statement
 	// InvoiceID is set on EventCustomerInvoiced.
 	InvoiceID string
+	// Transfer and Access are set on their events.
+	Transfer *Transfer
+	Access   *AccessGrant
 	// Link is set on EventInvited: the invitation link to email.
 	Link string
 }
@@ -898,6 +999,19 @@ const (
 	// EventStatementChargeFailed when charging it failed (Event.Reason).
 	EventCardSaved             = "partners.card.saved"
 	EventStatementChargeFailed = "partners.statement.charge_failed"
+	// Transfer events (Event.Transfer): requested, scheduled (consented),
+	// disputed, completed, declined, canceled.
+	EventTransferRequested = "partners.transfer.requested"
+	EventTransferScheduled = "partners.transfer.scheduled"
+	EventTransferDisputed  = "partners.transfer.disputed"
+	EventTransferCompleted = "partners.transfer.completed"
+	EventTransferDeclined  = "partners.transfer.declined"
+	EventTransferCanceled  = "partners.transfer.canceled"
+	// Access events (Event.Access): requested, approved, ended (declined,
+	// revoked or expired).
+	EventAccessRequested = "partners.access.requested"
+	EventAccessApproved  = "partners.access.approved"
+	EventAccessEnded     = "partners.access.ended"
 	// EventTopUp fires when a prepaid partner's balance is topped up.
 	EventTopUp = "partners.prepaid.topped_up"
 )
