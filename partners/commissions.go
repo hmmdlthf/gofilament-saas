@@ -78,12 +78,43 @@ func (m *Manager) subscribeEvents() {
 				m.log.Error("partners: statement paid", "invoice", e.Invoice.ID, "error", err)
 			}
 		}
+		if e, ok := p.(invoice.Event); ok && e.Invoice != nil && e.Invoice.Meta["partner_topup"] != "" {
+			if err := m.onTopUpPaid(bg, e.Invoice); err != nil {
+				m.log.Error("partners: top-up paid", "invoice", e.Invoice.ID, "error", err)
+			}
+		}
 		return nil
 	})
 	m.listen("payment."+string(payment.StatusPaid), func(p any) error {
-		if e, ok := p.(payment.StatusEvent); ok && e.Payment != nil && e.Payment.Metadata["partner_invoice"] != "" {
-			if err := m.onCustomerPayment(bg, e.Payment); err != nil {
-				m.log.Error("partners: customer payment", "payment", e.Payment.ID, "error", err)
+		e, ok := p.(payment.StatusEvent)
+		if !ok || e.Payment == nil {
+			return nil
+		}
+		var err error
+		switch {
+		case e.Payment.Metadata["partner_invoice"] != "":
+			err = m.onCustomerPayment(bg, e.Payment)
+		case e.Payment.Metadata["partner_statement_charge"] != "":
+			err = m.recordCharge(bg, e.Payment)
+		}
+		if err != nil {
+			m.log.Error("partners: payment", "payment", e.Payment.ID, "error", err)
+		}
+		return nil
+	})
+	m.listen("payment."+string(payment.StatusFailed), func(p any) error {
+		if e, ok := p.(payment.StatusEvent); ok && e.Payment != nil && e.Payment.Metadata["partner_statement_charge"] != "" {
+			if err := m.chargeFailed(bg, e.Payment.Metadata["partner_statement_charge"],
+				payment.Pick(e.Payment.FailureReason, "The card was declined"), e.Payment.ID); err != nil {
+				m.log.Error("partners: statement charge failed", "payment", e.Payment.ID, "error", err)
+			}
+		}
+		return nil
+	})
+	m.listen("payment_method.active", func(p any) error {
+		if e, ok := p.(payment.MethodEvent); ok && e.Method != nil && e.Method.Metadata["partner_card"] != "" {
+			if err := m.onPartnerCard(bg, e.Method); err != nil {
+				m.log.Error("partners: saving a card", "method", e.Method.ID, "error", err)
 			}
 		}
 		return nil
@@ -547,6 +578,10 @@ func (m *Manager) RunDue(ctx context.Context) (DueResult, error) {
 	}
 	if m.billing != nil && (m.cfg.Resellers || m.cfg.Distributors) {
 		if r.Statements, err = m.CloseStatements(ctx); err != nil {
+			return r, err
+		}
+		// card retries and prepaid balances, then what is still overdue
+		if err = m.settleOpen(ctx, ""); err != nil {
 			return r, err
 		}
 		if r.Suspended, err = m.enforceOverdue(ctx); err != nil {

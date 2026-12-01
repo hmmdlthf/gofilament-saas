@@ -31,6 +31,7 @@ type ResellerResources struct {
 	MyPrices         *filament.BaseResource[*MyPriceRow]
 	Bills            *filament.BaseResource[*StatementRowView]
 	CustomerInvoices *filament.BaseResource[*CustomerInvoiceRow]
+	Payment          *filament.BaseResource[*PaymentRow]
 	Stats            *widgets.StatsOverviewWidget
 	Progress         *widgets.ProgressWidget
 }
@@ -67,6 +68,8 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 	p.Resource(r.Program).Resource(r.Agreements).Resource(r.Customers).Resource(r.Invitations).
 		Resource(r.Earnings).Resource(r.Payouts).Resource(r.Statement).Resource(r.MyPrices).Resource(r.Bills).
 		Resource(r.CustomerInvoices)
+	r.Payment = myPayment(m, o, group)
+	p.Resource(r.Payment)
 	p.Widgets(r.Stats, r.Progress)
 	return r
 }

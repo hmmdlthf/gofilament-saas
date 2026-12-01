@@ -34,8 +34,13 @@ m, _ := partners.New(partners.Options{
 	ProvisionCustomer: func(ctx context.Context, p *partners.Partner, c partners.NewCustomer) (string, error) { return createTenant(ctx, c) },
 	// the link in a reseller's invitation: the customer's "Your partner" page
 	CustomerURL: func(i *partners.CustomerInvite) string { return base + "/app/billing-partner" },
-	// signs the pay links of partner-billed resellers' invoices to their customers
+	// signs the pay links of partner-billed resellers' invoices to their customers,
+	// and the links where partners save a card
 	LinkKey: []byte(appKey),
+	// optional: tax on the platform's statements to a partner
+	StatementTax: func(ctx context.Context, buyer *partners.Partner) *invoice.Tax { return vatFor(buyer.Country) },
+	// optional: tax on a reseller's invoice to its customer (default: the reseller's own Partner.Tax)
+	CustomerTax: func(ctx context.Context, p *partners.Partner, c *saas.Customer) *invoice.Tax { return p.Tax },
 	// optional: keep a copy (a PDF) of every accepted agreement
 	Archive: func(ctx context.Context, a *partners.Acceptance) (string, error) { return savePDF(ctx, a) },
 })
@@ -76,6 +81,9 @@ Mail is sent from events, the same way as the rest of the app. The module fires 
 | `partners.order` | a reseller ordered, changed, canceled or resumed a customer's subscription (`Event.Reason` says which) |
 | `partners.statement.issued` / `.paid` | a partner's monthly statement was issued (`Event.Link` is the pay link of a platform statement), or paid |
 | `partners.customer.invoiced` | a partner-billed reseller invoiced its customer (`Event.Link` is the customer's pay link) |
+| `partners.card.saved` | a partner saved a card for its statements |
+| `partners.statement.charge_failed` | charging a statement to the partner's card failed (`Event.Reason`) |
+| `partners.prepaid.topped_up` | a prepaid partner's balance was topped up |
 | `partners.customers.at_risk` | a partner suspended for an overdue statement is still suspended after the customer grace period: move its customers (`MoveToDirect`) |
 
 ---
@@ -283,6 +291,30 @@ In this mode the partner buys from its seller and bills its own customers. Micro
   - Platform statements can be paid through billing's pay link (`StatementPayLink`).
   - A distributor records its resellers' payments in its panel. Staff can record any payment (*Partner statements → Record payment*).
 
+### Paying statements: invoice, card or prepaid
+
+A partner chooses how it pays the platform's statements (`Partner.PayBy`; *Payment* in its panel, or *Pays statements* on the staff edit form):
+
+| Pay by | How it works |
+|---|---|
+| `invoice` (default) | It pays by any means: the statement's pay link, or a bank transfer that staff record. |
+| `card` | It saves a card through `CardLink` (*Save a card*). Saving one switches it to card. Each platform statement is charged to the card when it is issued. A failed charge fires `partners.statement.charge_failed` and is retried once a day by `RunDue`, up to 4 tries. After that the overdue rules apply. |
+| `prepaid` | It tops up a balance: *Top up* issues a prepayment invoice with a pay link (`TopUp`), or staff record a transfer (`RecordTopUp`, idempotent on its reference). |
+
+How the prepaid balance works:
+
+- It is a ledger account (`partner:{id}:prepaid`) that can't go below zero.
+- Statements are paid from it as far as it goes, when they are issued and again after each top-up.
+- Orders are refused unless the balance covers what the partner already owes plus the new order.
+
+Card and prepaid apply to the platform's statements. A distributor's statements to its resellers are settled between them.
+
+### Tax
+
+- **Reseller invoices to customers** carry the reseller's own tax (`Partner.Tax`: name, rate, prices inclusive or not), which it sets in *My program*. `Options.CustomerTax` can decide per customer instead (VAT by country, reverse charge).
+- **The platform's statements** carry `Options.StatementTax(buyer)`.
+- **A distributor's statements** to its resellers carry the distributor's own tax.
+
 ### Credit and overdue
 
 - **Credit limits.** A credit limit per currency, set on the partner or on its tier, caps what it may owe: open statements plus unbilled charges.
@@ -301,7 +333,6 @@ In this mode the partner buys from its seller and bills its own customers. Micro
   - from its own invoice issuer, which is created with its company details;
   - numbered in its own sequence.
 - **Payment.** `CustomerPayLink` is a signed link (`Options.LinkKey`). The customer pays through the reseller's own gateway (`Partner.GatewayID`, in the reseller's tenant scope), and the payment is recorded on the reseller's invoice.
-- **Tax.** No tax is added to the reseller's invoices yet.
 
 ### Distributors
 
@@ -334,7 +365,7 @@ The Partners screen also edits a partner's:
 - distributor;
 - credit limit.
 
-It also has *Move customers to direct billing*.
+It also has *Move customers to direct billing* and *Record top-up*. The edit form sets how the partner pays and its tax, and the partner view shows its prepaid balance.
 
 A dashboard widget shows:
 
@@ -353,6 +384,7 @@ A dashboard widget shows:
 | My prices | list price, its cost and its own price per plan; edit its price (partner-billed) |
 | Bills | its statements, with a pay link for the platform's (partner-billed) |
 | Customer invoices | the invoices it issued its customers, with pay links (partner-billed) |
+| Payment | how it pays statements (invoice, card, prepaid), its card, prepaid balance and what it owes. Actions: save a card, change how it pays, top up, pay a top-up. Partner-billed resellers and distributors. |
 
 Partner-billed resellers also choose the gateway their customers pay through, in *My program*. Platform-billed resellers don't see the partner-billed screens, and partner-billed ones don't see Earnings, Payouts or Statement.
 
@@ -386,7 +418,6 @@ Each of these is either for the app to do or comes in a later phase:
 - **PDF copies** of agreements and statements: use `Options.Archive` and `Statement`.
 - **Document uploads** on the application form.
 - **EU VAT number (VIES) validation.**
-- **Tax on resellers' own invoices,** and card-on-file or prepaid billing for partners: statements are invoices paid by any means.
 - **Prices a platform-billed reseller may set within limits:** later.
 - **Partner transfers and delegated access:** phase 5.
 - **Automated payouts:** phase 6.

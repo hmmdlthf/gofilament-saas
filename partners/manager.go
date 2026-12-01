@@ -14,6 +14,7 @@ import (
 
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/golaravel/pkg/events"
+	"github.com/golaravel/golaravel/pkg/invoice"
 	"github.com/golaravel/golaravel/pkg/ledger"
 	"github.com/golaravel/golaravel/pkg/payment"
 )
@@ -62,6 +63,17 @@ type Options struct {
 	// Archive stores a copy of an accepted agreement (a PDF in golaravel
 	// storage, say) and returns its path.
 	Archive func(ctx context.Context, a *Acceptance) (string, error)
+	// CustomerTax decides the tax of a partner-billed reseller's invoice to
+	// a customer (VAT by the customer's country, reverse charge ...); nil
+	// uses the reseller's own Partner.Tax.
+	CustomerTax func(ctx context.Context, p *Partner, c *saas.Customer) *invoice.Tax
+	// StatementTax is the tax on the platform's statements to a partner;
+	// nil adds none. A distributor's statements to its resellers use the
+	// distributor's Partner.Tax.
+	StatementTax func(ctx context.Context, buyer *Partner) *invoice.Tax
+	// CardGatewayID is the gateway partners save cards with; default
+	// billing's gateway.
+	CardGatewayID string
 	// LinkKey signs the pay links of resellers' invoices to their
 	// customers (CustomerPayLink).
 	LinkKey []byte
@@ -90,6 +102,9 @@ type Manager struct {
 	customerURL       func(i *CustomerInvite) string
 	inviteTTL         time.Duration
 	linkKey           []byte
+	customerTax       func(ctx context.Context, p *Partner, c *saas.Customer) *invoice.Tax
+	statementTax      func(ctx context.Context, buyer *Partner) *invoice.Tax
+	cardGateway       string
 	now               func() time.Time
 	log               *slog.Logger
 }
@@ -106,7 +121,8 @@ func New(opts Options) (*Manager, error) {
 	m := &Manager{store: opts.Store, cfg: opts.Config, billing: opts.Billing, ledger: opts.Ledger, payments: opts.Payments,
 		baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(payment.Pick(opts.Prefix, "/partners"), "/"),
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
-		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
+		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, customerTax: opts.CustomerTax, statementTax: opts.StatementTax,
+		cardGateway: opts.CardGatewayID, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour
 	}

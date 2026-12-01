@@ -490,3 +490,51 @@ func TestPartnerBillsScreens(t *testing.T) {
 		t.Fatal("not moved")
 	}
 }
+
+func TestPartnerPaymentScreens(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	a.ok(t, "central", "", "POST", "partner-tiers", map[string]any{"kind": "reseller", "name": "Base", "key": "base", "rank": "1", "discount_pct": "20"})
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "reseller", "key": "partner", "title": "Terms", "body": "x"})
+	inv, _, _ := m.Invite(ctx, partners.Reseller, "buy@whole.test", "Whole", "staff")
+	r, _ := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Whole", Email: "buy@whole.test", Invite: inv.ID})
+	a.ok(t, "central", "", "POST", "partner-applications/"+r.ID+"/actions/approve", map[string]any{"billing_mode": "partner_bills"})
+	r, _ = m.Partner(ctx, r.ID)
+	r = a.activate(t, "reseller", r, "billing")
+
+	// the reseller sets its own VAT
+	a.ok(t, "reseller", r.TenantID, "PUT", "partner-program/"+r.ID, map[string]any{"tax_name": "VAT", "tax_rate": "20", "tax_inclusive": false})
+	if r, _ = m.Partner(ctx, r.ID); r.Tax == nil || r.Tax.Rate != 2000 || r.Tax.Name != "VAT" || r.TenantID == "" {
+		t.Fatalf("tax %+v tenant %q", r.Tax, r.TenantID)
+	}
+	if _, v := a.call(t, "reseller", r.TenantID, "GET", "partner-program/"+r.ID, nil); !strings.Contains(v, `"tax_rate":"20"`) {
+		t.Fatalf("tax on the form: %s", v)
+	}
+	// its payment screen: card link, pay by, top-up
+	_, pay := a.call(t, "reseller", r.TenantID, "GET", "partner-payment", nil)
+	if !strings.Contains(pay, "By invoice") || !strings.Contains(pay, "/partners/card?") {
+		t.Fatalf("payment: %s", pay)
+	}
+	if code, out := a.call(t, "reseller", r.TenantID, "POST", "partner-payment/"+r.ID+"/actions/payby", map[string]any{"pay_by": "card"}); code == 200 ||
+		!strings.Contains(out, "save a card") {
+		t.Fatalf("card without a card: %d %s", code, out)
+	}
+	a.ok(t, "reseller", r.TenantID, "POST", "partner-payment/"+r.ID+"/actions/payby", map[string]any{"pay_by": "prepaid"})
+	a.ok(t, "reseller", r.TenantID, "POST", "partner-payment/"+r.ID+"/actions/topup", map[string]any{"amount": "500.00", "currency": "USD"})
+	if _, pay = a.call(t, "reseller", r.TenantID, "GET", "partner-payment", nil); !strings.Contains(pay, "Prepaid balance") || !strings.Contains(pay, "/billing/pay?") {
+		t.Fatalf("after top-up: %s", pay)
+	}
+	// staff record a transfer
+	a.ok(t, "central", "", "POST", "partners/"+r.ID+"/actions/topup", map[string]any{"amount": "250.00", "currency": "USD", "reference": "WIRE-1"})
+	if bal, _ := m.PrepaidBalance(ctx, r.ID, "USD"); bal != 25000 {
+		t.Fatalf("balance %d", bal)
+	}
+	if _, v := a.call(t, "central", "", "GET", "partners/"+r.ID, nil); !strings.Contains(v, "Prepaid: USD 250.00") {
+		t.Fatalf("admin view: %s", v)
+	}
+	// platform-billed resellers and other orgs don't see it
+	if code, _ := a.call(t, "reseller", "other-org", "GET", "partner-payment", nil); code == 200 {
+		t.Fatal("another org sees payment")
+	}
+}

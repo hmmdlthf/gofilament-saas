@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/saas"
+	"github.com/golaravel/golaravel/pkg/invoice"
 )
 
 var (
@@ -158,6 +159,16 @@ type Partner struct {
 	GatewayID string `json:"gateway_id,omitempty"`
 	// IssuerID is the partner's invoice issuer (for its own invoices).
 	IssuerID string `json:"issuer_id,omitempty"`
+	// Tax is the tax a partner-billed reseller (or a distributor) adds to
+	// the invoices it issues; nil adds none. Options.CustomerTax can
+	// decide per customer instead.
+	Tax *invoice.Tax `json:"tax,omitempty"`
+	// PayBy is how the partner pays the platform's statements: by invoice
+	// (default), by its saved card (charged when a statement is issued), or
+	// from a prepaid balance.
+	PayBy PayBy `json:"pay_by,omitempty"`
+	// PaymentMethodID is its saved card (pkg/payment, platform scope).
+	PaymentMethodID string `json:"payment_method_id,omitempty"`
 	// SuspendedAt is when the partner was last suspended; AtRiskSent says
 	// EventCustomersAtRisk fired for that suspension.
 	SuspendedAt time.Time `json:"suspended_at,omitzero"`
@@ -230,6 +241,23 @@ const (
 	// customers itself (a later phase).
 	PartnerBills BillingMode = "partner_bills"
 )
+
+// PayBy is how a partner pays its statements.
+type PayBy string
+
+const (
+	PayByInvoice PayBy = "invoice"
+	PayByCard    PayBy = "card"
+	PayByPrepaid PayBy = "prepaid"
+)
+
+// Paying is how the partner pays (PayByInvoice when unset).
+func (p *Partner) Paying() PayBy {
+	if p.PayBy == "" {
+		return PayByInvoice
+	}
+	return p.PayBy
+}
 
 // Mode is the partner's billing mode, defaulting to PlatformBills.
 func (p *Partner) Mode() BillingMode {
@@ -780,10 +808,18 @@ type Statement struct {
 	Status        StatementStatus `json:"status"`
 	IssuedAt      time.Time       `json:"issued_at"`
 	// DueAt follows the buyer's payment terms (tier or Settings).
-	DueAt     time.Time `json:"due_at"`
-	PaidAt    time.Time `json:"paid_at,omitzero"`
-	CreatedAt time.Time `json:"created_at"`
-	Version   int       `json:"version"`
+	DueAt  time.Time `json:"due_at"`
+	PaidAt time.Time `json:"paid_at,omitzero"`
+	// Card charges: when the saved card was last charged, how many times,
+	// and why the last one failed.
+	ChargedAt     time.Time `json:"charged_at,omitzero"`
+	ChargeTries   int       `json:"charge_tries,omitempty"`
+	ChargeFailure string    `json:"charge_failure,omitempty"`
+	// FailedPayment is the payment of the last failure (failures are
+	// reported once per payment).
+	FailedPayment string    `json:"failed_payment,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	Version       int       `json:"version"`
 }
 
 // Payout is money paid to a partner by hand (bank transfer, cheque). Its
@@ -858,4 +894,10 @@ const (
 	// EventCustomerInvoiced fires when a partner-billed reseller invoices
 	// its customer (Event.Link is the pay link).
 	EventCustomerInvoiced = "partners.customer.invoiced"
+	// EventCardSaved fires when a partner saves a card for its statements;
+	// EventStatementChargeFailed when charging it failed (Event.Reason).
+	EventCardSaved             = "partners.card.saved"
+	EventStatementChargeFailed = "partners.statement.charge_failed"
+	// EventTopUp fires when a prepaid partner's balance is topped up.
+	EventTopUp = "partners.prepaid.topped_up"
 )

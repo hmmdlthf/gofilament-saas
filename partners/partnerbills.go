@@ -427,9 +427,16 @@ func (m *Manager) issueStatement(ctx context.Context, sellerID, buyerID, cur, mo
 	if list, _, err := m.billing.Invoices().Invoices(ictx, invoice.Query{Ref: ref, Limit: 1}); err == nil && len(list) > 0 {
 		inv = list[0]
 	} else {
+		var tax *invoice.Tax
+		switch {
+		case seller != nil:
+			tax = seller.Tax
+		case m.statementTax != nil:
+			tax = m.statementTax(ctx, buyer)
+		}
 		lines := make([]invoice.Line, 0, len(charges))
 		for _, c := range charges {
-			l := invoice.Line{Description: c.Description, PeriodStart: c.PeriodStart, PeriodEnd: c.PeriodEnd, Ref: "charge:" + c.ID}
+			l := invoice.Line{Description: c.Description, PeriodStart: c.PeriodStart, PeriodEnd: c.PeriodEnd, Ref: "charge:" + c.ID, Tax: tax}
 			if c.Kind == "period" {
 				l.Quantity, l.UnitAmount = int64(c.Quantity), c.UnitCost
 			} else {
@@ -472,6 +479,11 @@ func (m *Manager) issueStatement(ctx context.Context, sellerID, buyerID, cur, mo
 	}
 	if created {
 		m.dispatch(EventStatementIssued, Event{Partner: buyer, Statement: st, Link: m.billing.PayLink(inv.ID)})
+	}
+	if st.Status == StatementOpen && sellerID == "" {
+		if err := m.settle(ctx, st.ID); err != nil {
+			m.log.Error("partners: settling a statement", "statement", st.ID, "error", err)
+		}
 	}
 	return nil
 }
@@ -617,6 +629,21 @@ func (m *Manager) checkCredit(ctx context.Context, buyer *Partner, price *saas.P
 		if err != nil {
 			return err
 		}
+		cost := unit * int64(units(price, qty))
+		if p.Paying() == PayByPrepaid && seller == "" {
+			exp, err := m.Exposure(ctx, p.ID)
+			if err != nil {
+				return err
+			}
+			bal, err := m.PrepaidBalance(ctx, p.ID, price.Currency)
+			if err != nil {
+				return err
+			}
+			if avail := bal - exp[price.Currency]; cost > avail {
+				return fmt.Errorf("%w: top up the prepaid balance (%s available, the order costs %s)", ErrCreditLimit,
+					payment.FormatMoney(max(avail, 0), price.Currency), payment.FormatMoney(cost, price.Currency))
+			}
+		}
 		if limit := m.CreditLimit(ctx, p, price.Currency); limit > 0 {
 			exp, err := m.Exposure(ctx, p.ID)
 			if err != nil {
@@ -747,6 +774,13 @@ func (m *Manager) invoiceCustomer(ctx context.Context, p *Partner, s *saas.Subsc
 	issuer, err := m.issuerOf(ctx, p)
 	if err != nil {
 		return nil, err
+	}
+	tax := p.Tax
+	if m.customerTax != nil {
+		tax = m.customerTax(ctx, p, cust)
+	}
+	for i := range lines {
+		lines[i].Tax = tax
 	}
 	ictx, iref := ictxFor(ctx, p), "partner-customer:"+ref
 	if list, _, err := m.billing.Invoices().Invoices(ictx, invoice.Query{Ref: iref, Limit: 1}); err == nil && len(list) > 0 {

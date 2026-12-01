@@ -219,10 +219,14 @@ type PartnerRow struct {
 	Restricted    string            `json:"restricted"`
 	VarsData      map[string]string `json:"vars_data,omitempty"`
 	CreditData    map[string]string `json:"credit_limit_data,omitempty"`
+	TaxName       string            `json:"tax_name"`
+	TaxRate       string            `json:"tax_rate"`
+	TaxInclusive  bool              `json:"tax_inclusive"`
 }
 
 func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, detail bool) *PartnerRow {
 	row := &PartnerRow{Partner: p, KindLabel: p.Kind.Label(), Applied: day(p.AppliedAt), VarsData: p.Vars}
+	row.TaxName, row.TaxRate, row.TaxInclusive = taxData(p.Tax)
 	if len(p.CreditLimit) > 0 {
 		row.CreditData = map[string]string{}
 		for k, v := range p.CreditLimit {
@@ -264,6 +268,9 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 		for _, b := range bals {
 			parts = append(parts, fmt.Sprintf("%s owed, %s on hold", payment.FormatMoney(b.Payable, b.Currency),
 				payment.FormatMoney(b.Pending, b.Currency)))
+		}
+		if pre, err := m.PrepaidBalances(ctx, p.ID); err == nil && len(pre) > 0 {
+			parts = append(parts, "Prepaid: "+moneyList(pre))
 		}
 		row.BalanceText = strings.Join(parts, "\n")
 	}
@@ -507,6 +514,23 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 						Method: str(data["method"]), Reference: str(data["reference"]), Note: str(data["note"]), By: actor(ctx)})
 					return pErr(err)
 				}).SuccessMessage("Payout recorded"),
+			tables.Action[*PartnerRow]("topup").Label("Record top-up").Icon("heroicon-plus-circle").
+				Visible(func(p *PartnerRow) bool { return p.Kind != partners.Agent }).
+				Form(func(f *forms.Form) *forms.Form {
+					return f.Schema(
+						forms.TextInput("amount").Label("Amount received").Required(),
+						forms.TextInput("currency").Label("Currency").Required().Default("USD"),
+						forms.TextInput("reference").Label("Transfer reference").Required(),
+					)
+				}).
+				Handle(func(ctx context.Context, p *PartnerRow, data map[string]any) error {
+					cur := strings.ToUpper(str(data["currency"]))
+					amount, err := payment.ParseDecimal(str(data["amount"]), cur)
+					if err != nil || amount <= 0 {
+						return pFieldErr("amount", errors.New("enter an amount"))
+					}
+					return pErr(m.RecordTopUp(ctx, p.ID, amount, cur, str(data["reference"]), actor(ctx)))
+				}).SuccessMessage("Added to the prepaid balance"),
 			tables.Action[*PartnerRow]("direct").Label("Move customers to direct billing").Icon("heroicon-arrow-right-circle").Color("danger").
 				Visible(func(p *PartnerRow) bool { return p.Kind == partners.Reseller }).
 				RequiresConfirmation().
@@ -563,15 +587,28 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 					}
 					return out
 				}),
+				forms.Select("pay_by").Label("Pays statements").Options(payByLabels),
 				help(forms.KeyValue("credit_limit_data").Label("Credit limit"),
 					"Currency → amount in cents, e.g. USD → 500000. Blank: the tier's limit."),
 				help(forms.KeyValue("vars_data").Label("Agreement variables"), "Negotiated terms for this partner, e.g. commission.rate → 30%. Publish custom terms to use them."),
 			),
+			forms.Section("Tax on its own invoices").Description("Partner-billed resellers and distributors.").Columns(3).Schema(taxFields()...),
 		)
 	})
 	res.Infolist(partnerInfolist)
 	res.OnUpdate(func(ctx *filament.Context, id string, data map[string]any) error {
-		_, err := m.UpdatePartner(ctx.GoContext(), id, actor(ctx.GoContext()), func(p *partners.Partner) error {
+		tax, taxSent, err := readTax(data)
+		if err != nil {
+			return err
+		}
+		if pb := partners.PayBy(str(data["pay_by"])); pb != "" {
+			if p, err := m.Partner(ctx.GoContext(), id); err == nil && p.Paying() != pb {
+				if _, err := m.SetPayBy(ctx.GoContext(), id, pb, actor(ctx.GoContext())); err != nil {
+					return pFieldErr("pay_by", err)
+				}
+			}
+		}
+		_, err = m.UpdatePartner(ctx.GoContext(), id, actor(ctx.GoContext()), func(p *partners.Partner) error {
 			// a partial update: fields not sent keep their value
 			set := func(dst *string, key string) {
 				if v, ok := data[key]; ok {
@@ -594,6 +631,9 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 			}
 			if p.Kind == partners.Reseller {
 				set(&p.ParentID, "parent_id")
+			}
+			if taxSent {
+				p.Tax = tax
 			}
 			raw, ok := data["credit_limit_data"]
 			if !ok {

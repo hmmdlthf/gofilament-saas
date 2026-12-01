@@ -17,6 +17,9 @@ func (b *Billing) Payments() *payment.Manager  { return b.payments }
 func (b *Billing) Invoices() *invoice.Manager  { return b.invoices }
 func (b *Billing) Features() *features.Manager { return b.features }
 
+// GatewayID is the default gateway (Options.GatewayID).
+func (b *Billing) GatewayID() string { return b.gateway }
+
 // IssuerID is the platform's invoice issuer.
 func (b *Billing) IssuerID() string { return b.issuer }
 

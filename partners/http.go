@@ -17,11 +17,13 @@ import (
 //	GET  /partners/apply/:kind       the application form (?invite=TOKEN for invitations)
 //	POST /partners/apply/:kind       submits it (form or JSON)
 //	GET  /partners/pay               a reseller's customer pays its invoice (CustomerPayLink)
+//	GET  /partners/card              a partner saves a card for its statements (CardLink)
 func (m *Manager) Routes(r router.RouteRegistrar) {
 	r.GET("/r/:code", m.handleReferral)
 	r.GET(m.prefix+"/apply/:kind", m.handleApplyForm)
 	r.POST(m.prefix+"/apply/:kind", m.handleApply)
 	r.GET(m.prefix+"/pay", m.handleCustomerPay)
+	r.GET(m.prefix+"/card", m.handleCard)
 }
 
 func (m *Manager) handleReferral(c *gcontext.Context) error {

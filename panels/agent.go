@@ -244,7 +244,8 @@ func myProgram(m *partners.Manager, o AgentOptions, group string) *filament.Base
 				}
 				return out
 			}), "Partner-billed resellers: your customers pay your invoices through it."),
-		))
+		), forms.Section("Tax on your invoices").Description("Partner-billed resellers and distributors: added to the invoices you issue.").
+			Columns(3).Schema(taxFields()...))
 	})
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
 		return i.Schema(
@@ -276,6 +277,10 @@ func myProgram(m *partners.Manager, o AgentOptions, group string) *filament.Base
 		if err != nil {
 			return err
 		}
+		tax, taxSent, err := readTax(data)
+		if err != nil {
+			return err
+		}
 		_, err = m.UpdatePartner(ctx.GoContext(), p.ID, actor(ctx.GoContext()), func(p *partners.Partner) error {
 			// a partial update: fields not sent keep their value
 			for key, dst := range map[string]*string{"contact": &p.Contact, "phone": &p.Phone, "country": &p.Country,
@@ -286,6 +291,9 @@ func myProgram(m *partners.Manager, o AgentOptions, group string) *filament.Base
 			}
 			if g, ok := data["gateway_id"]; ok && p.Mode() == partners.PartnerBills {
 				p.GatewayID = str(g)
+			}
+			if taxSent {
+				p.Tax = tax
 			}
 			return nil
 		})

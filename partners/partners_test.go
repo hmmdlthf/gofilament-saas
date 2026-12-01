@@ -82,14 +82,21 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 			return "cust-" + strings.ReplaceAll(strings.Split(c.Email, "@")[0], ".", "-"), nil
 		},
 		CustomerURL: func(i *partners.CustomerInvite) string { return "https://app.test/app/billing/partner?invite=" + i.ID },
-		LinkKey:     []byte("partner-links")})
+		LinkKey:     []byte("partner-links"),
+		StatementTax: func(_ context.Context, buyer *partners.Partner) *invoice.Tax {
+			if buyer.Meta["vat"] == "1" {
+				return &invoice.Tax{Name: "VAT", Rate: 2000}
+			}
+			return nil
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &env{m: m, b: b, pay: pay, inv: inv, ev: ev, clock: clk}
 	for _, n := range []string{partners.EventTierChanged, partners.EventTierWarning, partners.EventAttributionRefused,
 		partners.EventCommissionCreated, "partners.partner.active", partners.EventInvited, partners.EventCustomerInvited, partners.EventOrder,
-		partners.EventStatementIssued, partners.EventCustomersAtRisk, partners.EventCustomerInvoiced} {
+		partners.EventStatementIssued, partners.EventCustomersAtRisk, partners.EventCustomerInvoiced,
+		partners.EventTopUp, partners.EventCardSaved, partners.EventStatementChargeFailed} {
 		ev.Listen(n, func(name string) events.Listener {
 			return func(any) error { e.mu.Lock(); e.fired = append(e.fired, name); e.mu.Unlock(); return nil }
 		}(n))
@@ -771,7 +778,7 @@ func runSQL(t *testing.T, driver, dsn string) {
 	for name, fn := range map[string]func(*testing.T){
 		"applications": TestApplicationsAndOnboarding, "commissions": TestAgentCommissions, "refunds": TestRefundDuringHoldAndFlags,
 		"tiers": TestTiers, "reseller": TestResellerReplacesAgent, "platform_bills": TestResellerPlatformBills,
-		"partner_bills": TestPartnerBills, "distributors": TestDistributors, "links": TestReferralLinksAndApplyForm,
+		"partner_bills": TestPartnerBills, "distributors": TestDistributors, "partner_pay": TestPartnerTaxCardAndPrepaid, "links": TestReferralLinksAndApplyForm,
 	} {
 		t.Run(name, fn)
 	}
@@ -1141,5 +1148,127 @@ func TestDistributors(t *testing.T) {
 	// only distributors invite resellers
 	if _, _, err := m.InviteReseller(ctx, r.ID, "x@y.test", ""); !errors.Is(err, partners.ErrInvalid) {
 		t.Fatalf("reseller invited a reseller: %v", err)
+	}
+}
+
+func TestPartnerTaxCardAndPrepaid(t *testing.T) {
+	e, team := partnerBillsEnv(t)
+	ctx := context.Background()
+	m := e.m
+	_ = team
+
+	// tax: the reseller's own VAT on its customer invoices, the platform's on statements
+	r := e.activeReseller(t, "Prepaid Co", "pay@prepaid.test", partners.PartnerBills)
+	r = must(m.UpdatePartner(ctx, r.ID, "staff", func(p *partners.Partner) error {
+		p.Prices, p.Tax, p.Meta = map[string]int64{e.pro.ID: 12000}, &invoice.Tax{Name: "VAT", Rate: 2000}, map[string]string{"vat": "1"}
+		return nil
+	}))
+	// prepaid: nothing ordered until the balance covers it
+	r = must(m.SetPayBy(ctx, r.ID, partners.PayByPrepaid, "staff"))
+	c1, _ := must2(m.CreateCustomer(ctx, r.ID, partners.NewCustomer{Name: "One", Email: "one@one.test"}))
+	if _, err := m.Order(ctx, r.ID, c1.TenantID, partners.OrderRequest{PriceID: e.pro.ID}); !errors.Is(err, partners.ErrCreditLimit) ||
+		!strings.Contains(err.Error(), "top up") {
+		t.Fatalf("ordering without a balance: %v", err)
+	}
+	topup, link := must2(m.TopUp(ctx, r.ID, 10000, "usd"))
+	if link == "" || len(must(m.OpenTopUps(ctx, r.ID))) != 1 {
+		t.Fatalf("top-up %+v %q", topup, link)
+	}
+	must(e.inv.RecordPayment(invoice.ForPlatform(ctx), topup.ID, invoice.PaymentRecord{Ref: "card-1", Amount: 10000}))
+	if bal := must(m.PrepaidBalance(ctx, r.ID, "USD")); bal != 10000 || e.count(partners.EventTopUp) != 1 {
+		t.Fatalf("balance %d", bal)
+	}
+	s1 := must(m.Order(ctx, r.ID, c1.TenantID, partners.OrderRequest{PriceID: e.pro.ID})) // costs 80.00
+	invs, _ := must2(m.CustomerInvoices(ctx, r.ID, 1, 10))
+	if len(invs) != 1 || invs[0].Subtotal != 12000 || invs[0].TaxTotal != 2400 || invs[0].Total != 14400 {
+		t.Fatalf("taxed customer invoice %+v", invs[0])
+	}
+	c2, _ := must2(m.CreateCustomer(ctx, r.ID, partners.NewCustomer{Name: "Two", Email: "two@two.test"}))
+	if _, err := m.Order(ctx, r.ID, c2.TenantID, partners.OrderRequest{PriceID: e.pro.ID}); !errors.Is(err, partners.ErrCreditLimit) {
+		t.Fatalf("20.00 available for an 80.00 order: %v", err)
+	}
+	if err := m.RecordTopUp(ctx, r.ID, 9000, "USD", "", "staff"); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("top-up without a reference: %v", err)
+	}
+	if err := m.RecordTopUp(ctx, r.ID, 9000, "USD", "wire-9", "staff"); err != nil {
+		t.Fatal(err)
+	}
+	must(0, m.RecordTopUp(ctx, r.ID, 9000, "USD", "wire-9", "staff")) // the same transfer again: once
+	if bal := must(m.PrepaidBalance(ctx, r.ID, "USD")); bal != 19000 {
+		t.Fatalf("balance after a transfer %d", bal)
+	}
+	must(m.Order(ctx, r.ID, c2.TenantID, partners.OrderRequest{PriceID: e.pro.ID}))
+	_ = s1
+	// the month closes: the statement (160.00 + 20% VAT) is paid from the balance as far as it goes
+	e.clock.add(25 * 24 * time.Hour)
+	must(m.RunDue(ctx))
+	st, _ := must2(m.Statements(ctx, partners.StatementQuery{BuyerID: r.ID}))
+	stmt := must(e.inv.Invoice(invoice.ForPlatform(ctx), st[0].InvoiceID))
+	if stmt.Total != 19200 || stmt.TaxTotal != 3200 || stmt.AmountPaid != 19000 || stmt.AmountDue != 200 {
+		t.Fatalf("statement %d tax %d paid %d due %d", stmt.Total, stmt.TaxTotal, stmt.AmountPaid, stmt.AmountDue)
+	}
+	if bal := must(m.PrepaidBalance(ctx, r.ID, "USD")); bal != 0 {
+		t.Fatalf("balance %d", bal)
+	}
+	// a top-up settles the rest
+	if err := m.RecordTopUp(ctx, r.ID, 1000, "USD", "wire-10", "staff"); err != nil {
+		t.Fatal(err)
+	}
+	if st0 := must(m.StatementByID(ctx, st[0].ID)); st0.Status != partners.StatementPaid {
+		t.Fatalf("statement %s", st0.Status)
+	}
+	if bal := must(m.PrepaidBalance(ctx, r.ID, "USD")); bal != 800 {
+		t.Fatalf("balance left %d", bal)
+	}
+
+	// card: saved through the card link, statements charged when issued
+	r2 := e.activeReseller(t, "Card Co", "pay@card.test", partners.PartnerBills)
+	if _, err := m.SetPayBy(ctx, r2.ID, partners.PayByCard, "staff"); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("card without a card: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	e.app.ServeHTTP(rec, httptest.NewRequest("GET", strings.TrimPrefix(m.CardLink(r2.ID), "https://app.test"), nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("card link %d %s", rec.Code, rec.Body.String())
+	}
+	pmID := strings.TrimSuffix(rec.Header().Get("Location")[strings.LastIndex(strings.TrimSuffix(rec.Header().Get("Location"), "/pay"), "/")+1:], "/pay")
+	pm := must(e.pay.PaymentMethod(payment.ForPlatform(ctx), pmID))
+	must(e.pay.HandleWebhook(ctx, "test", httptest.NewRequest("POST", "/", nil), payment.TestWebhookBody("s", pm.GatewayRef, "pay")))
+	if r2 = must(m.Partner(ctx, r2.ID)); r2.Paying() != partners.PayByCard || r2.PaymentMethodID != pm.ID || e.count(partners.EventCardSaved) != 1 {
+		t.Fatalf("card %+v", r2)
+	}
+	c3, _ := must2(m.CreateCustomer(ctx, r2.ID, partners.NewCustomer{Name: "Three", Email: "three@three.test"}))
+	must(m.Order(ctx, r2.ID, c3.TenantID, partners.OrderRequest{PriceID: e.pro.ID}))
+	// a price list makes its other order cost 10.13, which the test card declines
+	cheap := must(e.b.CreatePrice(ctx, saas.Price{PlanID: e.pro.PlanID, Currency: "EUR", Amount: 2000, Collection: saas.CollectInvoice}))
+	must(m.SavePriceList(ctx, &partners.PriceList{Name: "Card Co", PartnerID: r2.ID, Items: map[string]int64{cheap.ID: 1013}}))
+	c4, _ := must2(m.CreateCustomer(ctx, r2.ID, partners.NewCustomer{Name: "Four", Email: "four@four.test"}))
+	must(m.Order(ctx, r2.ID, c4.TenantID, partners.OrderRequest{PriceID: cheap.ID}))
+	e.clock.add(31 * 24 * time.Hour)
+	must(m.RunDue(ctx))
+	sts, _ := must2(m.Statements(ctx, partners.StatementQuery{BuyerID: r2.ID}))
+	byCur := map[string]*partners.Statement{}
+	for _, x := range sts {
+		byCur[x.Currency] = x
+	}
+	if usd := byCur["USD"]; usd == nil || usd.Status != partners.StatementPaid {
+		t.Fatalf("card statement %+v", usd)
+	}
+	eur := byCur["EUR"]
+	if eur == nil || eur.Status != partners.StatementOpen || eur.ChargeTries != 1 || eur.ChargeFailure == "" ||
+		e.count(partners.EventStatementChargeFailed) != 1 {
+		t.Fatalf("declined statement %+v", eur)
+	}
+	// retried once a day, up to 4 tries
+	must(m.RunDue(ctx))
+	if eur = must(m.StatementByID(ctx, eur.ID)); eur.ChargeTries != 1 {
+		t.Fatalf("retried within the day: %d", eur.ChargeTries)
+	}
+	for range 5 {
+		e.clock.add(24 * time.Hour)
+		must(m.RunDue(ctx))
+	}
+	if eur = must(m.StatementByID(ctx, eur.ID)); eur.ChargeTries != 4 {
+		t.Fatalf("tries %d", eur.ChargeTries)
 	}
 }

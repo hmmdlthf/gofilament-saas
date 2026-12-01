@@ -507,6 +507,7 @@ type DistributorResources struct {
 	PriceLists        *filament.BaseResource[*PriceListRow]
 	Statements        *filament.BaseResource[*StatementRowView]
 	ResellerStatement *filament.BaseResource[*StatementRowView]
+	Payment           *filament.BaseResource[*PaymentRow]
 }
 
 // Distributor adds a distributor's screens to its org's panel: its program
@@ -547,8 +548,9 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 				return partners.StatementQuery{SellerID: &d.ID}, true
 			}, true),
 	}
+	r.Payment = myPayment(m, o, group)
 	p.Resource(r.Program).Resource(r.Agreements).Resource(r.Resellers).Resource(r.PriceLists).Resource(r.Statements).
-		Resource(r.ResellerStatement)
+		Resource(r.ResellerStatement).Resource(r.Payment)
 	return r
 }
 

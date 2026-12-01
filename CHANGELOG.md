@@ -17,10 +17,17 @@ All notable changes to **gofilament-saas** are documented here. The format follo
   - **Credit and overdue:** credit limits per partner or tier; suspension when a statement is overdue past a grace period, lifted when it is paid; an at-risk event for its customers; `MoveToDirect`.
   - **The reseller's own billing:** its own prices; invoices to its customers from its own issuer; signed pay links through its own gateway, with the payment recorded.
   - **Distributors:** they invite their own resellers, keep price lists for them, and record their payments.
+  - **Tax:**
+    - a reseller's own tax (or `Options.CustomerTax`) on its invoices to customers;
+    - `Options.StatementTax` on the platform's statements;
+    - a distributor's own tax on its statements.
+  - **Paying statements by card:** `CardLink` and `SaveCard`. Statements are charged when issued and retried daily, up to 4 tries; the failure event fires once per payment.
+  - **Paying statements from a prepaid balance:** `TopUp` (a prepayment invoice) or `RecordTopUp`. It is a ledger balance that pays statements as far as it goes, and orders past it are refused.
 - **Screens:**
   - Super admin: Price lists and Partner statements; billing mode, distributor and credit limit on the partner edit form; *Move customers to direct billing*; reseller hold and grace settings.
   - Reseller panel: My prices, Bills, Customer invoices and a payment gateway setting for partner-billed resellers; Earnings, Payouts and Statement only for platform-billed ones.
   - `panels.Distributor`: Resellers, Price lists, Statements, Reseller statements.
+  - A *Payment* screen for partners who pay (card, how they pay, top up) and tax fields on their profile. Staff can record a top-up and set how a partner pays and its tax.
 
 ### Fixed
 - Saving a partner's profile without some fields no longer clears them (it cleared the partner's tenant when the field wasn't sent).
