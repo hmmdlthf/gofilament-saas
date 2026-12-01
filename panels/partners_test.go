@@ -1,0 +1,259 @@
+package panels_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/golaravel/gofilament-saas/panels"
+	"github.com/golaravel/gofilament-saas/partners"
+	"github.com/golaravel/gofilament-saas/saas"
+	"github.com/golaravel/gofilament/pkg/filament"
+	"github.com/golaravel/golaravel/pkg/auth"
+	"github.com/golaravel/golaravel/pkg/events"
+	"github.com/golaravel/golaravel/pkg/golaravel"
+	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/golaravel/golaravel/pkg/ledger"
+	"github.com/golaravel/golaravel/pkg/payment"
+)
+
+type partnerApp struct {
+	app http.Handler
+	m   *partners.Manager
+	b   *saas.Billing
+	inv *invoice.Manager
+}
+
+func newPartnerApp(t *testing.T) *partnerApp {
+	t.Helper()
+	ctx := context.Background()
+	ev := events.NewDispatcher()
+	reg := payment.NewRegistry()
+	reg.Register(payment.TestDriver())
+	pay := payment.NewManager(payment.Options{Registry: reg, BaseURL: "https://app.test", Events: ev})
+	_ = pay.SaveGateway(ctx, &payment.GatewayConfig{ID: "test", Driver: "test", Name: "Cards", Enabled: true,
+		Settings: map[string]string{"signing_secret": "s"}})
+	inv := invoice.New(invoice.Options{Events: ev})
+	iss, _ := inv.SaveIssuer(ctx, &invoice.Issuer{Party: invoice.Party{Name: "Acme SaaS"}})
+	b, err := saas.New(saas.Options{Store: saas.NewMemoryStore(), Payments: pay, Invoices: inv, IssuerID: iss.ID,
+		GatewayID: "test", Events: ev, LinkKey: []byte("k"), BaseURL: "https://app.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := partners.New(partners.Options{Store: partners.NewMemoryStore(), Config: partners.Config{Agents: true, Resellers: true},
+		Billing: b, Ledger: ledger.New(ledger.Options{}), Events: ev, BaseURL: "https://app.test",
+		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := func(*filament.Context, string) (auth.Authenticatable, error) {
+		return &filament.PanelUser{ID: "7", Login: "pat"}, nil
+	}
+	central := filament.NewPanel("central").Path("/central").TokenValidator(user)
+	panels.PartnersAdmin(central, m)
+	partnerPanel := filament.NewPanel("partner").Path("/partner").TokenValidator(user).
+		Tenancy(&filament.TenantConfig{CanAccessTenant: func(*filament.Context, string) bool { return true }})
+	panels.Agent(partnerPanel, m)
+	app := golaravel.New()
+	m.Routes(app.Router)
+	for _, p := range []*filament.Panel{central, partnerPanel} {
+		if err := p.Register(app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &partnerApp{app: app, m: m, b: b, inv: inv}
+}
+
+func (a *partnerApp) call(t *testing.T, panel, tenant, method, path string, body any) (int, string) {
+	t.Helper()
+	var buf strings.Builder
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, "http://example.com/"+panel+"/api/resources/"+path, strings.NewReader(buf.String()))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("User-Agent", "PanelTest/1")
+	req.RemoteAddr = "198.51.100.4:5000"
+	if tenant != "" {
+		req.Header.Set("X-Tenant-ID", tenant)
+	}
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+func (a *partnerApp) ok(t *testing.T, panel, tenant, method, path string, body any) string {
+	t.Helper()
+	code, out := a.call(t, panel, tenant, method, path, body)
+	if code >= 300 {
+		t.Fatalf("%s %s: %d %s", method, path, code, out)
+	}
+	return out
+}
+
+func TestPartnerScreens(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+
+	// settings: open agent sign-up
+	a.ok(t, "central", "", "PUT", "partner-settings/settings", map[string]any{"join_agent": "open", "join_reseller": "invite",
+		"reapply_days": "10", "tier_review": "quarter", "downgrade_after": "3"})
+	set, _ := m.Settings(ctx)
+	if set.JoinMode(partners.Agent) != partners.JoinOpen || set.TierReview != "quarter" || set.ReapplyDays != 10 {
+		t.Fatalf("settings %+v", set)
+	}
+	if code, out := a.call(t, "central", "", "PUT", "partner-settings/settings", map[string]any{"fields_json": "{"}); code != 422 ||
+		!strings.Contains(out, "fields_json") {
+		t.Fatalf("bad JSON: %d %s", code, out)
+	}
+	// tiers with criteria, a program with rules, an agreement
+	a.ok(t, "central", "", "POST", "partner-tiers", map[string]any{"kind": "agent", "name": "Bronze", "key": "bronze", "rank": "1",
+		"commission_rate_pct": "10"})
+	a.ok(t, "central", "", "POST", "partner-tiers", map[string]any{"kind": "agent", "name": "Gold", "key": "gold", "rank": "2",
+		"commission_rate_pct": "25", "criteria_items": []any{map[string]any{"metric": "revenue_12m", "min": "1000.00", "currency": "usd"},
+			map[string]any{"metric": "active_customers", "min": "5"}}})
+	tiers, _ := m.Tiers(ctx, partners.Agent)
+	if len(tiers) != 2 || tiers[1].CommissionRate != 2500 || len(tiers[1].Criteria) != 2 || tiers[1].Criteria[0].Min != 100000 {
+		t.Fatalf("tiers %+v", tiers)
+	}
+	if _, rec := a.call(t, "central", "", "GET", "partner-tiers/"+tiers[1].ID, nil); !strings.Contains(rec, `"min":"1000.00"`) ||
+		!strings.Contains(rec, `"commission_rate_pct":"25"`) {
+		t.Fatalf("tier edit data: %s", rec)
+	}
+	a.ok(t, "central", "", "POST", "partner-programs", map[string]any{"name": "Standard", "default": true, "hold_days": "14",
+		"threshold":  map[string]any{"USD": "5000"},
+		"rule_items": []any{map[string]any{"type": "percent", "rate": "20", "duration": "recurring", "months": "12"}}})
+	progs, _ := m.Programs(ctx)
+	if len(progs) != 1 || progs[0].Rules[0].Rate != 2000 || progs[0].Threshold["USD"] != 5000 || !progs[0].Default {
+		t.Fatalf("programs %+v", progs)
+	}
+	if code, _ := a.call(t, "central", "", "POST", "partner-programs", map[string]any{"name": "Bad",
+		"rule_items": []any{map[string]any{"type": "flat", "duration": "lifetime"}}}); code != 422 {
+		t.Fatalf("flat without amount: %d", code)
+	}
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "agent", "key": "partner", "title": "Agent terms",
+		"body": "{{partner.name}} earns {{commission.rate}}."})
+
+	// an application arrives and is approved from the queue
+	p, err := m.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Agency", Email: "me@agency.test", Country: "US"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, list := a.call(t, "central", "", "GET", "partner-applications", nil); !strings.Contains(list, "Agency") {
+		t.Fatalf("queue: %s", list)
+	}
+	a.ok(t, "central", "", "POST", "partner-applications/"+p.ID+"/actions/review", nil)
+	a.ok(t, "central", "", "POST", "partner-applications/"+p.ID+"/actions/approve", map[string]any{"note": "welcome"})
+	p, _ = m.Partner(ctx, p.ID)
+	if p.Status != partners.Onboarding || p.TierID != tiers[0].ID || p.ReviewedBy != "pat" {
+		t.Fatalf("approved %+v", p)
+	}
+	org := p.TenantID
+	if _, view := a.call(t, "central", "", "GET", "partners/"+p.ID, nil); !strings.Contains(view, "Accept the partner agreement") {
+		t.Fatalf("partner view: %s", view)
+	}
+
+	// the agent's own panel: program, profile, agreement, links
+	if _, list := a.call(t, "partner", org, "GET", "partner-program", nil); !strings.Contains(list, "Agency") {
+		t.Fatalf("my program: %s", list)
+	}
+	if _, list := a.call(t, "partner", "someone-else", "GET", "partner-program", nil); strings.Contains(list, "Agency") {
+		t.Fatal("another tenant sees the program")
+	}
+	a.ok(t, "partner", org, "PUT", "partner-program/"+p.ID, map[string]any{"country": "us", "address": "1 Main St"})
+	_, ags := a.call(t, "partner", org, "GET", "partner-agreements", nil)
+	if !strings.Contains(ags, "To accept") {
+		t.Fatalf("agreements: %s", ags)
+	}
+	cur, _ := m.CurrentAgreements(ctx, p)
+	if _, view := a.call(t, "partner", org, "GET", "partner-agreements/"+cur[0].ID, nil); !strings.Contains(view, "Agency earns 20%.") {
+		t.Fatalf("rendered agreement: %s", view)
+	}
+	a.ok(t, "partner", org, "POST", "partner-agreements/"+cur[0].ID+"/actions/accept", nil)
+	acc, _ := m.Acceptances(ctx, p.ID)
+	if len(acc) != 1 || acc[0].UserID != "pat" || acc[0].IP != "198.51.100.4" || acc[0].UserAgent != "PanelTest/1" {
+		t.Fatalf("acceptance %+v", *acc[0])
+	}
+	// staff approve the manual bank details: active
+	a.ok(t, "central", "", "POST", "partners/"+p.ID+"/actions/step", map[string]any{"step": "payout_account", "done": "1"})
+	if p, _ = m.Partner(ctx, p.ID); p.Status != partners.Active {
+		t.Fatalf("not active: %s", p.Status)
+	}
+	a.ok(t, "partner", org, "POST", "referral-codes", map[string]any{"code": "agency-news", "label": "Newsletter"})
+	if _, list := a.call(t, "partner", org, "GET", "referral-codes", nil); !strings.Contains(list, "https://app.test/r/agency-news") {
+		t.Fatalf("codes: %s", list)
+	}
+
+	// a referred customer pays; the agent sees a masked name and the commission
+	c, _ := a.b.EnsureCustomer(ctx, saas.Customer{TenantID: "acme", Name: "Acme Labs", Email: "it@acme.test"})
+	if _, err := m.Attribute(ctx, partners.AttributeRequest{TenantID: "acme", Code: "agency-news"}); err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := a.b.SavePlan(ctx, &saas.Plan{Key: "pro", Name: "Pro"})
+	price, _ := a.b.CreatePrice(ctx, saas.Price{PlanID: plan.ID, Currency: "USD", Amount: 10000, Collection: saas.CollectInvoice})
+	s, err := a.b.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: price.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.inv.RecordPayment(invoice.ForPlatform(ctx), s.LatestInvoiceID, invoice.PaymentRecord{Ref: "b1", Amount: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	_, custs := a.call(t, "partner", org, "GET", "referred-customers", nil)
+	if !strings.Contains(custs, "A*** L***") || strings.Contains(custs, "Acme Labs") || !strings.Contains(custs, "Paying") {
+		t.Fatalf("customers: %s", custs)
+	}
+	_, mine := a.call(t, "partner", org, "GET", "partner-commissions", nil)
+	if !strings.Contains(mine, "USD 20.00") {
+		t.Fatalf("my commissions: %s", mine)
+	}
+	com, _, _ := m.Commissions(ctx, partners.CommissionQuery{PartnerID: p.ID})
+	// staff approve it early and pay it out
+	a.ok(t, "central", "", "POST", "partner-commissions/"+com[0].ID+"/actions/approve", nil)
+	if code, _ := a.call(t, "partner", org, "POST", "partner-commissions/"+com[0].ID+"/actions/approve", nil); code == 200 {
+		t.Fatal("the agent approved its own commission")
+	}
+	if code, out := a.call(t, "central", "", "POST", "partners/"+p.ID+"/actions/payout", map[string]any{"amount": "25.00", "currency": "USD"}); code == 200 ||
+		!strings.Contains(out, "is owed") {
+		t.Fatalf("overpaying: %d %s", code, out)
+	}
+	a.ok(t, "central", "", "POST", "partners/"+p.ID+"/actions/payout", map[string]any{"amount": "20.00", "currency": "USD", "reference": "WIRE-9"})
+	if _, list := a.call(t, "partner", org, "GET", "partner-payouts", nil); !strings.Contains(list, "WIRE-9") {
+		t.Fatalf("my payouts: %s", list)
+	}
+	if _, st := a.call(t, "partner", org, "GET", "partner-statement", nil); !strings.Contains(st, "Payout to Agency") ||
+		!strings.Contains(st, "Commission approved") {
+		t.Fatalf("statement: %s", st)
+	}
+	// another partner can't open this one's records
+	r, _ := m.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Other", Email: "o@other.test"})
+	r, _ = m.Approve(ctx, r.ID, partners.ApproveRequest{})
+	if code, _ := a.call(t, "partner", r.TenantID, "GET", "partner-commissions/"+com[0].ID, nil); code == 200 {
+		t.Fatal("another partner sees the commission")
+	}
+	if code, _ := a.call(t, "partner", r.TenantID, "GET", "referral-codes/agency-news", nil); code == 200 {
+		t.Fatal("another partner sees the code")
+	}
+	// staff screens
+	for _, path := range []string{"partners", "partner-invites", "partner-acceptances", "partner-commissions", "partner-payouts"} {
+		if code, _ := a.call(t, "central", "", "GET", path, nil); code != 200 {
+			t.Fatalf("%s: %d", path, code)
+		}
+	}
+	a.ok(t, "central", "", "POST", "partner-invites", map[string]any{"kind": "reseller", "email": "sales@resell.test"})
+	if _, list := a.call(t, "central", "", "GET", "partner-invites", nil); !strings.Contains(list, "/partners/apply/reseller?invite=") {
+		t.Fatalf("invites: %s", list)
+	}
+	a.ok(t, "central", "", "POST", "partners/"+p.ID+"/actions/pin", map[string]any{"tier_id": tiers[1].ID, "reason": "launch", "until": "2099-01-01"})
+	if p, _ = m.Partner(ctx, p.ID); p.TierID != tiers[1].ID || p.Pin == nil {
+		t.Fatalf("pin %+v", p.Pin)
+	}
+	a.ok(t, "central", "", "POST", "partners/"+p.ID+"/actions/suspend", map[string]any{"reason": "audit"})
+	if p, _ = m.Partner(ctx, p.ID); p.Status != partners.Suspended {
+		t.Fatalf("suspend: %s", p.Status)
+	}
+}
