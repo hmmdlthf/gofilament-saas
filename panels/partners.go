@@ -462,7 +462,7 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 		return partnerColumns(t).Filters(
 			tables.SelectFilter("kind").Label("Kind").Options(kindOptions(m)),
 			tables.SelectFilter("status").Label("Status").Options(statuses),
-		).Actions(
+		).Actions(append([]*tables.TableAction[*PartnerRow]{
 			tables.ViewAction[*PartnerRow](), tables.EditAction[*PartnerRow](),
 			tables.Action[*PartnerRow]("step").Label("Mark a step").Icon("heroicon-check-circle").Visible(live).
 				Form(func(f *forms.Form) *forms.Form {
@@ -574,7 +574,7 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 					_, err := m.Terminate(ctx, p.ID, str(data["reason"]), actor(ctx))
 					return pErr(err)
 				}).SuccessMessage("Terminated"),
-		)
+		}, brandActions(m)...)...)
 	})
 	res.Form(func(f *forms.Form) *forms.Form {
 		return f.Schema(
@@ -817,6 +817,9 @@ func tierRow(t *partners.Tier) *TierRow {
 	if t.PaymentTermsDays > 0 {
 		b = append(b, fmt.Sprintf("net %d", t.PaymentTermsDays))
 	}
+	if t.WhiteLabel {
+		b = append(b, "own brand")
+	}
 	r.Benefits = strings.Join(b, ", ")
 	var c []string
 	for _, x := range t.Criteria {
@@ -880,6 +883,7 @@ func tiersResource(m *partners.Manager) *filament.BaseResource[*TierRow] {
 				forms.TextInput("free_deals").Label("Free deal registrations").Numeric(),
 				forms.TextInput("support").Label("Support level"),
 				forms.TextInput("badge").Label("Badge"),
+				forms.Toggle("white_label").Label("Own brand (white-label)"),
 			),
 			forms.Section("Criteria").Description("What a partner needs to reach and keep this tier, checked at every review.").Schema(
 				forms.Toggle("match_any").Label("Any one criterion is enough (otherwise all)"),
@@ -912,7 +916,7 @@ func tiersResource(m *partners.Manager) *filament.BaseResource[*TierRow] {
 		deals, _ := strconv.Atoi(str(data["free_deals"]))
 		t := &partners.Tier{ID: id, Kind: partners.Kind(str(data["kind"])), Key: str(data["key"]), Name: str(data["name"]), Rank: rank,
 			CommissionRate: rate, Discount: disc, PaymentTermsDays: terms, FreeDeals: deals, Support: str(data["support"]),
-			Badge: str(data["badge"]), MatchAny: truthy(data["match_any"])}
+			Badge: str(data["badge"]), MatchAny: truthy(data["match_any"]), WhiteLabel: truthy(data["white_label"])}
 		for _, it := range items(data["criteria_items"]) {
 			c := partners.Criterion{Metric: partners.Metric(str(it["metric"])), Currency: strings.ToUpper(str(it["currency"]))}
 			if c.Metric == partners.Revenue12M || c.Metric == partners.RevenueQuarter {
@@ -1554,6 +1558,7 @@ type SettingsRow struct {
 	PartnerGrace   int    `json:"partner_grace_days"`
 	CustomerGrace  int    `json:"customer_grace_days"`
 	Immediate      bool   `json:"allow_immediate_transfers"`
+	WhiteLabelAll  bool   `json:"white_label_for_all"`
 	MaxAccessDays  int    `json:"max_access_days"`
 	LastReview     string `json:"last_review"`
 	FieldsJSON     string `json:"fields_json"`
@@ -1577,7 +1582,8 @@ func (s *SettingsRow) MarshalJSON() ([]byte, error) {
 func settingsRow(m *partners.Manager, s *partners.Settings) *SettingsRow {
 	r := &SettingsRow{ID: "settings", ReapplyDays: s.ReapplyDays, TierReview: s.TierReview, DowngradeAfter: s.DowngradeAfter,
 		LastReview: day(s.LastTierReview), PerKind: map[string]any{}, HoldDays: s.ResellerHoldDays, PartnerGrace: s.PartnerGraceDays,
-		CustomerGrace: s.CustomerGraceDays, Immediate: s.AllowImmediateTransfers, MaxAccessDays: s.MaxAccessDays}
+		CustomerGrace: s.CustomerGraceDays, Immediate: s.AllowImmediateTransfers, MaxAccessDays: s.MaxAccessDays,
+		WhiteLabelAll: s.WhiteLabelForAll}
 	var sum []string
 	for _, k := range m.EnabledKinds() {
 		r.PerKind["join_"+string(k)] = string(s.JoinMode(k))
@@ -1640,6 +1646,9 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 				forms.Toggle("allow_immediate_transfers").Label("Customers and partners may ask for an immediate change of partner"),
 				forms.TextInput("max_access_days").Label("Longest delegated access (days)").Numeric().HelperText("Default 90."),
 			),
+			forms.Section("White-label").Schema(
+				forms.Toggle("white_label_for_all").Label("Every partner may use its own brand (otherwise only tiers with Own brand)"),
+			),
 			forms.Section("Advanced").Columns(2).Schema(
 				help(forms.Textarea("fields_json").Label("Extra application fields (JSON)"), `{"reseller": [{"name": "regions", "label": "Regions you cover", "required": true}]}`),
 				help(forms.Textarea("steps_json").Label("Onboarding steps (JSON)"), `{"agent": [{"key": "agreement", "label": "Accept the agreement", "required": true}]}. Blank: the defaults.`),
@@ -1675,6 +1684,7 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 			s.CustomerGraceDays, _ = strconv.Atoi(str(data["customer_grace_days"]))
 			s.AllowImmediateTransfers = truthy(data["allow_immediate_transfers"])
 			s.MaxAccessDays, _ = strconv.Atoi(str(data["max_access_days"]))
+			s.WhiteLabelForAll = truthy(data["white_label_for_all"])
 			s.Fields, s.Steps = fields, steps
 			return nil
 		})

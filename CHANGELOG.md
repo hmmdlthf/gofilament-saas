@@ -2,6 +2,29 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **White-label** (`partners`, phase 7):
+  - **Brands:** partner brands (`SaveBrand`, validated): name, logos, favicon, colours, font, support contacts, email sender, invoice footer, custom domain.
+  - **Who may brand:** every partner (`Settings.WhiteLabelForAll`) or tiers with `Tier.WhiteLabel`. Staff can block a brand (`BlockBrand`), and suspended partners lose theirs.
+  - **Custom domains:** verified by a DNS TXT record (`VerifyDomain`, `DomainRecord`, `Options.LookupTXT`), one partner per domain.
+  - **Resolution:** `BrandForTenant` (the customer's partner, or that partner's distributor; never agents), `BrandForPartnerTenant` and `BrandForHost` (cached).
+  - **Emails and invoices:** `EmailSender` for customers' emails. Partners' invoice issuers carry their brand name, logo and footer.
+  - **Uploaded images:** logo, dark logo and favicon can be uploaded (gofilament upload fields on a golaravel storage disk, `Options.BrandDisk`), or given as an address, which wins. SVG is refused. Uploads resolve to the disk's URL, absolute on invoices.
+  - **Serving custom domains:**
+    - `Options.Domains` (a `DomainProvisioner`) serves verified domains on the app's hosting; `GopleskDomains` adds them as Goplesk aliases with the app's domain token;
+    - failures are retried hourly by `RunDue` or with *Try again*;
+    - changing a domain or terminating the partner stops serving it;
+    - `DomainTarget` gives the CNAME partners create.
+- **Screens:**
+  - `panels.WhiteLabel` brands any panel (web and Flutter) by host, then tenant.
+  - Resellers and distributors get *Brand*, with domain verification.
+  - Staff get *Block brand* and *Allow brand*, the tier's *Own brand*, and the white-label-for-everyone setting.
+
+### Changed
+- Requires gofilament v1.59.0 (web pages use the per-request brand). Serving domains with `GopleskDomains` needs Goplesk v1.6.0 (app domain aliases).
+
 ## [v0.6.0] - 2026-12-01
 
 ### Added

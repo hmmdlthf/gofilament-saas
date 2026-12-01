@@ -612,6 +612,7 @@ func (m *Manager) RunDue(ctx context.Context) (DueResult, error) {
 	if r.AccessExpired, err = m.expireAccess(ctx); err != nil {
 		return r, err
 	}
+	m.retryDomains(ctx)
 	r.TiersReviewed, err = m.ReviewTiers(ctx, false)
 	return r, err
 }

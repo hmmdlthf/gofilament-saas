@@ -169,6 +169,9 @@ type Partner struct {
 	PayBy PayBy `json:"pay_by,omitempty"`
 	// PaymentMethodID is its saved card (pkg/payment, platform scope).
 	PaymentMethodID string `json:"payment_method_id,omitempty"`
+	// Brand is the partner's white-label brand (Phase 7): its customers'
+	// and its own panels, emails and invoices.
+	Brand *Brand `json:"brand,omitempty"`
 	// SuspendedAt is when the partner was last suspended; AtRiskSent says
 	// EventCustomersAtRisk fired for that suspension.
 	SuspendedAt time.Time `json:"suspended_at,omitzero"`
@@ -342,6 +345,9 @@ type Settings struct {
 	// EventCustomersAtRisk asks staff to move them (default 14).
 	PartnerGraceDays  int `json:"partner_grace_days,omitempty"`
 	CustomerGraceDays int `json:"customer_grace_days,omitempty"`
+	// WhiteLabelForAll lets every partner use its own brand (otherwise
+	// only tiers with WhiteLabel).
+	WhiteLabelForAll bool `json:"white_label_for_all,omitempty"`
 	// AllowImmediateTransfers lets transfers take effect at once (the
 	// current period split between the partners) when staff approve it;
 	// otherwise they wait for the next renewal.
@@ -488,8 +494,10 @@ type Tier struct {
 	CreditLimit      map[string]int64 `json:"credit_limit,omitempty"`
 	PaymentTermsDays int              `json:"payment_terms_days,omitempty"`
 	FreeDeals        int              `json:"free_deals,omitempty"`
-	Support          string           `json:"support,omitempty"`
-	Badge            string           `json:"badge,omitempty"`
+	// WhiteLabel lets partners on the tier use their own brand.
+	WhiteLabel bool   `json:"white_label,omitempty"`
+	Support    string `json:"support,omitempty"`
+	Badge      string `json:"badge,omitempty"`
 	// Criteria to reach (and keep) the tier; MatchAny needs only one.
 	Criteria  []Criterion `json:"criteria,omitempty"`
 	MatchAny  bool        `json:"match_any,omitempty"`
@@ -920,6 +928,49 @@ func (g *AccessGrant) Live(t time.Time) bool {
 	return g.Status == AccessActive && t.Before(g.ExpiresAt)
 }
 
+// Brand is a partner's white-label brand: shown to its customers (their
+// panel, emails and the partner's own invoices) and in its own panel, on
+// its verified custom domain or by tenant.
+type Brand struct {
+	Name    string `json:"name"`
+	Tagline string `json:"tagline,omitempty"`
+	// Images are an address (LogoURL ...) or a file uploaded to the brand
+	// disk (LogoPath ...; Options.BrandDisk); an address wins.
+	LogoURL      string `json:"logo_url,omitempty"`
+	LogoDarkURL  string `json:"logo_dark_url,omitempty"`
+	FaviconURL   string `json:"favicon_url,omitempty"`
+	LogoPath     string `json:"logo_path,omitempty"`
+	LogoDarkPath string `json:"logo_dark_path,omitempty"`
+	FaviconPath  string `json:"favicon_path,omitempty"`
+	PrimaryColor string `json:"primary_color,omitempty"`
+	AccentColor  string `json:"accent_color,omitempty"`
+	FontFamily   string `json:"font_family,omitempty"`
+	SupportEmail string `json:"support_email,omitempty"`
+	SupportPhone string `json:"support_phone,omitempty"`
+	// EmailFromName and EmailFromAddress send its customers' emails (the
+	// app's mailer must be allowed to send for the domain).
+	EmailFromName    string `json:"email_from_name,omitempty"`
+	EmailFromAddress string `json:"email_from_address,omitempty"`
+	// InvoiceFooter is printed on the invoices the partner issues.
+	InvoiceFooter string `json:"invoice_footer,omitempty"`
+	HidePoweredBy bool   `json:"hide_powered_by,omitempty"`
+	// Domain is the partner's custom domain (portal.partner.com), used once
+	// the DNS TXT record proves it owns it (VerifyDomain).
+	Domain           string    `json:"domain,omitempty"`
+	DomainToken      string    `json:"domain_token,omitempty"`
+	DomainVerifiedAt time.Time `json:"domain_verified_at,omitzero"`
+	// DomainServedAt is when the hosting (Options.Domains) started serving
+	// the domain; DomainError why it couldn't, retried by RunDue.
+	DomainServedAt time.Time `json:"domain_served_at,omitzero"`
+	DomainError    string    `json:"domain_error,omitempty"`
+	DomainTriedAt  time.Time `json:"domain_tried_at,omitzero"`
+	// Blocked is set by staff (a brand that breaks the rules); BlockReason
+	// says why.
+	Blocked     bool      `json:"blocked,omitempty"`
+	BlockReason string    `json:"block_reason,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitzero"`
+}
+
 // Payout is money paid to a partner: recorded by hand (RecordPayout, a
 // bank transfer staff made), or sent through a golaravel payout driver in
 // a batch (CreatePayoutBatches). Its amount comes off the payable balance.
@@ -1001,6 +1052,10 @@ const (
 	// account becomes active.
 	EventPayoutUpdated      = "partners.payout.updated"
 	EventPayoutAccountReady = "partners.payout_account.ready"
+	// EventBrandUpdated fires when a partner's brand changes;
+	// EventDomainVerified when its custom domain is verified.
+	EventBrandUpdated   = "partners.brand.updated"
+	EventDomainVerified = "partners.brand.domain_verified"
 	// EventCustomerInvited fires when a reseller invites a customer
 	// (Event.CustomerInvite, Event.Link: the customer's billing page).
 	EventCustomerInvited  = "partners.customer.invited"

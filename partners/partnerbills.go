@@ -351,6 +351,9 @@ func (m *Manager) issuerOf(ctx context.Context, p *Partner) (string, error) {
 		return "", err
 	}
 	p.IssuerID = q.IssuerID
+	if err := m.brandIssuer(ctx, q); err != nil {
+		return "", err
+	}
 	return q.IssuerID, nil
 }
 

@@ -77,6 +77,18 @@ type Options struct {
 	// CardGatewayID is the gateway partners save cards with; default
 	// billing's gateway.
 	CardGatewayID string
+	// BrandDisk is the golaravel storage disk uploaded brand images are on
+	// (default "public"); their URLs come from it.
+	BrandDisk string
+	// Domains serves partners' verified custom domains on the app's hosting
+	// (GopleskDomains, or your own); nil leaves routing to you.
+	Domains DomainProvisioner
+	// DomainTarget is what partners point their domain at (a CNAME), shown
+	// on their Brand screen; default the host of BaseURL.
+	DomainTarget string
+	// LookupTXT reads a domain's TXT records for VerifyDomain; default the
+	// system resolver.
+	LookupTXT func(ctx context.Context, name string) ([]string, error)
 	// LinkKey signs the pay links of resellers' invoices to their
 	// customers (CustomerPayLink).
 	LinkKey []byte
@@ -109,6 +121,11 @@ type Manager struct {
 	statementTax      func(ctx context.Context, buyer *Partner) *invoice.Tax
 	cardGateway       string
 	accessRoles       map[string]string
+	lookupTXT         func(ctx context.Context, name string) ([]string, error)
+	brandDisk         string
+	domains           DomainProvisioner
+	domainTarget      string
+	hosts             *hostCache
 	now               func() time.Time
 	log               *slog.Logger
 }
@@ -126,7 +143,8 @@ func New(opts Options) (*Manager, error) {
 		baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(payment.Pick(opts.Prefix, "/partners"), "/"),
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
 		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, customerTax: opts.CustomerTax, statementTax: opts.StatementTax,
-		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
+		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, lookupTXT: opts.LookupTXT, hosts: &hostCache{},
+		brandDisk: payment.Pick(opts.BrandDisk, "public"), domains: opts.Domains, domainTarget: opts.DomainTarget, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour
 	}
@@ -665,6 +683,9 @@ func (m *Manager) Terminate(ctx context.Context, id, reason, by string) (*Partne
 	}
 	if err := m.endAllAccess(ctx, id, "", "partner terminated"); err != nil {
 		return nil, err
+	}
+	if p.Brand != nil && !p.Brand.DomainServedAt.IsZero() {
+		m.unserveDomain(ctx, p, p.Brand.Domain)
 	}
 	return p, nil
 }

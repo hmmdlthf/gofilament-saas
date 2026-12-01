@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -88,6 +89,15 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 		CustomerURL: func(i *partners.CustomerInvite) string { return "https://app.test/app/billing/partner?invite=" + i.ID },
 		LinkKey:     []byte("partner-links"),
 		AccessRoles: map[string]string{"support": "Support", "billing": "Billing admin"},
+		Domains:     hosting,
+		LookupTXT: func(_ context.Context, name string) ([]string, error) {
+			dnsMu.Lock()
+			defer dnsMu.Unlock()
+			if r, ok := dnsRecords[name]; ok {
+				return r, nil
+			}
+			return nil, errors.New("no such host")
+		},
 		StatementTax: func(_ context.Context, buyer *partners.Partner) *invoice.Tax {
 			if buyer.Meta["vat"] == "1" {
 				return &invoice.Tax{Name: "VAT", Rate: 2000}
@@ -128,6 +138,56 @@ func (e *env) count(name string) int {
 		}
 	}
 	return n
+}
+
+// fakeHosting records the domains the app is asked to serve.
+type fakeHosting struct {
+	mu     sync.Mutex
+	served map[string]bool
+	fail   error
+}
+
+var hosting = &fakeHosting{served: map[string]bool{}}
+
+func (h *fakeHosting) AddDomain(_ context.Context, d string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.fail != nil {
+		return h.fail
+	}
+	h.served[d] = true
+	return nil
+}
+
+func (h *fakeHosting) RemoveDomain(_ context.Context, d string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.served, d)
+	return nil
+}
+
+func (h *fakeHosting) has(d string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.served[d]
+}
+
+func (h *fakeHosting) failWith(err error) {
+	h.mu.Lock()
+	h.fail = err
+	h.mu.Unlock()
+}
+
+// dnsRecords are the TXT records the tests' resolver answers with.
+var (
+	dnsMu      sync.Mutex
+	dnsRecords = map[string][]string{}
+)
+
+func setTXT(name string, v ...string) {
+	dnsMu.Lock()
+	dnsRecords[name] = v
+	dnsMu.Unlock()
 }
 
 // tt is the running test, for must and must2.
@@ -786,7 +846,8 @@ func runSQL(t *testing.T, driver, dsn string) {
 		"applications": TestApplicationsAndOnboarding, "commissions": TestAgentCommissions, "refunds": TestRefundDuringHoldAndFlags,
 		"tiers": TestTiers, "reseller": TestResellerReplacesAgent, "platform_bills": TestResellerPlatformBills,
 		"partner_bills": TestPartnerBills, "distributors": TestDistributors, "partner_pay": TestPartnerTaxCardAndPrepaid,
-		"transfers": TestTransfers, "access": TestAccessGrants, "auto_payouts": TestAutomatedPayouts, "links": TestReferralLinksAndApplyForm,
+		"transfers": TestTransfers, "access": TestAccessGrants, "auto_payouts": TestAutomatedPayouts,
+		"white_label": TestWhiteLabel, "brand_domains": TestBrandUploadsAndDomains, "links": TestReferralLinksAndApplyForm,
 	} {
 		t.Run(name, fn)
 	}
@@ -1576,5 +1637,237 @@ func TestAutomatedPayouts(t *testing.T) {
 	}
 	if e.count(partners.EventPayoutUpdated) == 0 {
 		t.Fatal("no payout events")
+	}
+}
+
+func TestWhiteLabel(t *testing.T) {
+	e, _ := partnerBillsEnv(t)
+	ctx := context.Background()
+	m := e.m
+	gold := must(m.SaveTier(ctx, &partners.Tier{Kind: partners.Reseller, Key: "gold", Name: "Gold", Rank: 5, Discount: 3000, WhiteLabel: true}))
+	r := e.activeReseller(t, "Resell", "ops@resell.test", partners.PartnerBills)
+	c, _ := must2(m.CreateCustomer(ctx, r.ID, partners.NewCustomer{Name: "Cust", Email: "cust@cust.test"}))
+
+	// validation
+	for _, bad := range []partners.Brand{{Name: "R", PrimaryColor: "red"}, {Name: "R", LogoURL: "javascript:alert(1)"},
+		{Name: "R", EmailFromAddress: "nope"}, {Name: "R", Domain: "not a domain"}, {Name: "R", FontFamily: "x</style>"}} {
+		if _, err := m.SaveBrand(ctx, r.ID, bad, "rep"); !errors.Is(err, partners.ErrInvalid) {
+			t.Fatalf("%+v accepted: %v", bad, err)
+		}
+	}
+	r = must(m.SaveBrand(ctx, r.ID, partners.Brand{Name: "Resell Cloud", LogoURL: "https://cdn.resell.test/logo.png", PrimaryColor: "#E11D48",
+		EmailFromName: "Resell Support", EmailFromAddress: "support@resell.test", InvoiceFooter: "Resell Ltd, VAT GB1",
+		Domain: "Portal.Resell.test."}, "rep"))
+	if r.Brand.Domain != "portal.resell.test" || r.Brand.DomainToken == "" || !r.Brand.DomainVerifiedAt.IsZero() {
+		t.Fatalf("brand %+v", r.Brand)
+	}
+	// not in its tier yet
+	if ok, why := m.WhiteLabelAllowed(ctx, r); ok || !strings.Contains(why, "tier") {
+		t.Fatalf("allowed without the tier: %s", why)
+	}
+	if _, b := m.BrandForTenant(ctx, c.TenantID); b != nil {
+		t.Fatal("brand without the tier")
+	}
+	must(m.PinTier(ctx, r.ID, gold.ID, "launch", time.Time{}, "staff"))
+	p, b := m.BrandForTenant(ctx, c.TenantID)
+	if b == nil || p.ID != r.ID || b.Name != "Resell Cloud" {
+		t.Fatalf("customer brand %+v", b)
+	}
+	if name, addr, ok := m.EmailSender(ctx, c.TenantID); !ok || name != "Resell Support" || addr != "support@resell.test" {
+		t.Fatalf("sender %q %q", name, addr)
+	}
+	if _, b := m.BrandForPartnerTenant(ctx, r.TenantID); b == nil {
+		t.Fatal("no brand in its own panel")
+	}
+	// its invoices to customers carry the brand
+	must(m.Order(ctx, r.ID, c.TenantID, partners.OrderRequest{PriceID: e.pro.ID}))
+	invs, _ := must2(m.CustomerInvoices(ctx, r.ID, 1, 10))
+	if len(invs) != 1 || invs[0].Issuer == nil || invs[0].Issuer.LogoURL != "https://cdn.resell.test/logo.png" ||
+		invs[0].Issuer.Footer != "Resell Ltd, VAT GB1" || invs[0].Issuer.Name != "Resell Cloud" {
+		t.Fatalf("invoice issuer %+v", invs[0].Issuer)
+	}
+	// the custom domain works once the TXT record proves it
+	if _, b := m.BrandForHost(ctx, "portal.resell.test:443"); b != nil {
+		t.Fatal("unverified domain used")
+	}
+	if _, err := m.VerifyDomain(ctx, r.ID); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("no record: %v", err)
+	}
+	setTXT(partners.DomainRecord("portal.resell.test"), "something else")
+	if _, err := m.VerifyDomain(ctx, r.ID); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("wrong record: %v", err)
+	}
+	setTXT(partners.DomainRecord("portal.resell.test"), "v=spf1", r.Brand.DomainToken)
+	r = must(m.VerifyDomain(ctx, r.ID))
+	if p, b := m.BrandForHost(ctx, "Portal.Resell.test:443"); b == nil || p.ID != r.ID {
+		t.Fatal("verified domain not used")
+	}
+	// another partner can't take the domain
+	r2 := e.activeReseller(t, "Copycat", "ops@copycat.test", partners.PartnerBills)
+	r2 = must(m.SaveBrand(ctx, r2.ID, partners.Brand{Name: "Copycat", Domain: "portal.resell.test"}, "rep"))
+	setTXT(partners.DomainRecord("portal.resell.test"), r.Brand.DomainToken, r2.Brand.DomainToken)
+	if _, err := m.VerifyDomain(ctx, r2.ID); !errors.Is(err, partners.ErrDuplicate) {
+		t.Fatalf("domain taken twice: %v", err)
+	}
+	// staff block a brand; allowing it brings it back
+	must(m.BlockBrand(ctx, r.ID, true, "trademark complaint", "staff"))
+	if _, b := m.BrandForHost(ctx, "portal.resell.test"); b != nil {
+		t.Fatal("blocked brand on its domain")
+	}
+	if _, b := m.BrandForTenant(ctx, c.TenantID); b != nil {
+		t.Fatal("blocked brand for customers")
+	}
+	if inv := must(e.inv.Issuer(invoice.ForTenant(ctx, r.TenantID), r.IssuerID)); inv.LogoURL != "" || inv.Name != "Resell" {
+		t.Fatalf("blocked brand on invoices %+v", inv)
+	}
+	if _, err := m.SaveBrand(ctx, r.ID, partners.Brand{Name: "Sneaky"}, "rep"); err != nil {
+		t.Fatal(err)
+	}
+	if r = must(m.Partner(ctx, r.ID)); !r.Brand.Blocked {
+		t.Fatal("the partner lifted the block")
+	}
+	must(m.BlockBrand(ctx, r.ID, false, "", "staff"))
+	if _, b := m.BrandForTenant(ctx, c.TenantID); b == nil || b.Name != "Sneaky" {
+		t.Fatal("brand not back")
+	}
+	// a suspended partner loses its brand
+	must(m.Suspend(ctx, r.ID, "audit", "staff"))
+	if _, b := m.BrandForTenant(ctx, c.TenantID); b != nil {
+		t.Fatal("suspended partner's brand")
+	}
+
+	// for everyone: a distributor's resellers without a brand show the distributor's
+	must(m.UpdateSettings(ctx, func(s *partners.Settings) error { s.WhiteLabelForAll = true; return nil }))
+	open(t, m, partners.Distributor)
+	must(m.PublishAgreement(ctx, partners.Agreement{Kind: partners.Distributor, Title: "D", Body: "x"}))
+	d := must(m.Apply(ctx, partners.Application{Kind: partners.Distributor, Name: "Dist", Email: "ops@dist.test", Country: "DE", TaxID: "D", Address: "x"}))
+	d = must(m.Approve(ctx, d.ID, partners.ApproveRequest{}))
+	must(m.Accept(ctx, d.ID, must(m.CurrentAgreements(ctx, d))[0].ID, partners.AcceptInfo{UserID: "d1"}))
+	d = must(m.CompleteStep(ctx, d.ID, partners.StepBilling, true, "staff"))
+	must(m.SaveBrand(ctx, d.ID, partners.Brand{Name: "Dist Cloud"}, "d"))
+	inv, _ := must2(m.InviteReseller(ctx, d.ID, "shop@shop.test", "Shop"))
+	_ = inv
+	if _, b := m.BrandForPartnerTenant(ctx, d.TenantID); b == nil || b.Name != "Dist Cloud" {
+		t.Fatal("distributor brand")
+	}
+	shop := must(m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "Shop", Email: "shop@shop.test", Invite: inv.ID}))
+	shop = must(m.Approve(ctx, shop.ID, partners.ApproveRequest{}))
+	if _, b := m.BrandForPartnerTenant(ctx, shop.TenantID); b == nil || b.Name != "Dist Cloud" {
+		t.Fatal("the reseller doesn't inherit its distributor's brand")
+	}
+}
+
+func TestBrandUploadsAndDomains(t *testing.T) {
+	e, _ := partnerBillsEnv(t)
+	ctx := context.Background()
+	m := e.m
+	must(m.UpdateSettings(ctx, func(s *partners.Settings) error { s.WhiteLabelForAll = true; return nil }))
+	r := e.activeReseller(t, "Uploads", "ops@uploads.test", partners.PartnerBills)
+	c, _ := must2(m.CreateCustomer(ctx, r.ID, partners.NewCustomer{Name: "Cust", Email: "boss@up.test"}))
+
+	// an uploaded logo (a path on the brand disk) becomes its URL; an address wins
+	if _, err := m.SaveBrand(ctx, r.ID, partners.Brand{Name: "Up", LogoPath: "../../etc/passwd"}, "rep"); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("bad path: %v", err)
+	}
+	must(m.SaveBrand(ctx, r.ID, partners.Brand{Name: "Up", LogoPath: "partner-brands/logo.png", FaviconPath: "partner-brands/fav.ico",
+		FaviconURL: "https://cdn.up.test/fav.ico"}, "rep"))
+	_, b := m.BrandForTenant(ctx, c.TenantID)
+	if b == nil || !strings.HasSuffix(b.LogoURL, "/partner-brands/logo.png") || strings.HasPrefix(b.LogoURL, "http") ||
+		b.FaviconURL != "https://cdn.up.test/fav.ico" {
+		t.Fatalf("resolved %+v", b)
+	}
+	must(m.Order(ctx, r.ID, c.TenantID, partners.OrderRequest{PriceID: e.pro.ID}))
+	invs, _ := must2(m.CustomerInvoices(ctx, r.ID, 1, 10))
+	if logo := invs[0].Issuer.LogoURL; !strings.HasPrefix(logo, "https://app.test/") || !strings.HasSuffix(logo, "/partner-brands/logo.png") {
+		t.Fatalf("invoice logo %q", logo)
+	}
+
+	// a verified domain is served by the hosting
+	if m.DomainTarget() != "app.test" {
+		t.Fatalf("target %q", m.DomainTarget())
+	}
+	r = must(m.SaveBrand(ctx, r.ID, partners.Brand{Name: "Up", Domain: "portal.up.test"}, "rep"))
+	if hosting.has("portal.up.test") {
+		t.Fatal("served before verification")
+	}
+	setTXT(partners.DomainRecord("portal.up.test"), r.Brand.DomainToken)
+	r = must(m.VerifyDomain(ctx, r.ID))
+	if !hosting.has("portal.up.test") || r.Brand.DomainServedAt.IsZero() || r.Brand.DomainError != "" {
+		t.Fatalf("not served: %+v", r.Brand)
+	}
+	// a new domain: the old one stops being served; a hosting failure is retried
+	hosting.failWith(errors.New("goplesk: 503"))
+	r = must(m.SaveBrand(ctx, r.ID, partners.Brand{Name: "Up", Domain: "app.up.test"}, "rep"))
+	if hosting.has("portal.up.test") || !r.Brand.DomainServedAt.IsZero() {
+		t.Fatal("old domain still served")
+	}
+	setTXT(partners.DomainRecord("app.up.test"), r.Brand.DomainToken)
+	r = must(m.VerifyDomain(ctx, r.ID))
+	if r.Brand.DomainError == "" || hosting.has("app.up.test") {
+		t.Fatalf("failure not recorded: %+v", r.Brand)
+	}
+	// it still shows on the domain (the app answers if it is reached)
+	if _, b := m.BrandForHost(ctx, "app.up.test"); b == nil {
+		t.Fatal("verified domain not branded")
+	}
+	hosting.failWith(nil)
+	must(m.RunDue(ctx))
+	if hosting.has("app.up.test") {
+		t.Fatal("retried within the hour")
+	}
+	e.clock.add(61 * time.Minute)
+	must(m.RunDue(ctx))
+	if r = must(m.Partner(ctx, r.ID)); !hosting.has("app.up.test") || r.Brand.DomainError != "" || r.Brand.DomainServedAt.IsZero() {
+		t.Fatalf("not retried: %+v", r.Brand)
+	}
+	// terminating the partner stops serving its domain
+	must(m.Terminate(ctx, r.ID, "left", "staff"))
+	if hosting.has("app.up.test") {
+		t.Fatal("terminated partner's domain still served")
+	}
+}
+
+func TestGopleskDomains(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gpd_tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.Path+" "+string(body))
+		switch {
+		case r.Method == "POST":
+			w.WriteHeader(http.StatusCreated)
+		case strings.HasSuffix(r.URL.Path, "/gone.test"):
+			http.Error(w, "not one of the app's domains", http.StatusNotFound)
+		case strings.HasSuffix(r.URL.Path, "/taken.test"):
+			http.Error(w, "domain is already routed to another app", http.StatusConflict)
+		}
+	}))
+	defer srv.Close()
+	g := partners.GopleskDomains{BaseURL: srv.URL + "/", App: "saas", Token: "gpd_tok"}
+	ctx := context.Background()
+	if err := g.AddDomain(ctx, "portal.p.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.RemoveDomain(ctx, "portal.p.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.RemoveDomain(ctx, "gone.test"); err != nil {
+		t.Fatalf("removing a missing domain: %v", err)
+	}
+	if err := g.RemoveDomain(ctx, "taken.test"); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("errors pass through: %v", err)
+	}
+	if len(calls) < 2 || calls[0] != `POST /api/v1/apps/saas/domains {"domain":"portal.p.test"}` || calls[1] != "DELETE /api/v1/apps/saas/domains/portal.p.test " {
+		t.Fatalf("calls %q", calls)
+	}
+	bad := partners.GopleskDomains{BaseURL: srv.URL, App: "saas", Token: "wrong"}
+	if err := bad.AddDomain(ctx, "x.test"); err == nil {
+		t.Fatal("unauthorized accepted")
+	}
+	if err := (partners.GopleskDomains{}).AddDomain(ctx, "x.test"); err == nil {
+		t.Fatal("unconfigured accepted")
 	}
 }
