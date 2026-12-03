@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/gofilament/pkg/filament"
@@ -28,6 +30,7 @@ type CustomerOptions struct {
 type CustomerResources struct {
 	Subscription *filament.BaseResource[*SubscriptionRow]
 	Plans        *filament.BaseResource[*PlanChoiceRow]
+	Addons       *filament.BaseResource[*CustomerAddonRow]
 	Invoices     *filament.BaseResource[*InvoiceRow]
 }
 
@@ -58,8 +61,8 @@ func Customer(p *filament.Panel, b *saas.Billing, opts ...CustomerOptions) Custo
 	}
 	group := payment.Pick(o.NavigationGroup, "Billing")
 	r := CustomerResources{Subscription: mySubscription(b, o, group), Plans: planChoices(b, o, group),
-		Invoices: InvoicesResource(b, o.TenantOf).NavigationGroup(group)}
-	p.Resource(r.Subscription).Resource(r.Plans).Resource(r.Invoices)
+		Addons: addonChoices(b, o, group), Invoices: InvoicesResource(b, o.TenantOf).NavigationGroup(group)}
+	p.Resource(r.Subscription).Resource(r.Plans).Resource(r.Addons).Resource(r.Invoices)
 	return r
 }
 
@@ -79,6 +82,7 @@ func mySubscription(b *saas.Billing, o CustomerOptions, group string) *filament.
 			URL(func(s *SubscriptionRow) string { return s.CardLink }))
 		return t.Columns(
 			tables.TextColumn[*SubscriptionRow]("plan_name").Label("Plan").Weight("bold"),
+			tables.TextColumn[*SubscriptionRow]("addons_text").Label("Add-ons"),
 			tables.TextColumn[*SubscriptionRow]("price_text").Label("Price"),
 			tables.BadgeColumn[*SubscriptionRow]("status").Label("Status").Colors(statusColors).Labels(statusLabels),
 			tables.TextColumn[*SubscriptionRow]("renews").Label("Next"),
@@ -88,6 +92,7 @@ func mySubscription(b *saas.Billing, o CustomerOptions, group string) *filament.
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
 		return i.Schema(infolists.Section("Your subscription").Columns(3).Schema(
 			infolists.TextEntry("plan_name").Label("Plan").Weight("bold"),
+			infolists.TextEntry("addons_text").Label("Add-ons"),
 			infolists.BadgeEntry("status").Colors(statusColors),
 			infolists.TextEntry("price_text").Label("Price"),
 			infolists.TextEntry("period_text").Label("Current period"),
@@ -132,6 +137,152 @@ func mySubscription(b *saas.Billing, o CustomerOptions, group string) *filament.
 			return "!" // payment problem
 		}
 		return ""
+	})
+	return res
+}
+
+// CustomerAddonRow is an add-on as the tenant's billing portal shows it.
+type CustomerAddonRow struct {
+	ID          string `json:"id"`
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	PriceText   string `json:"price_text"`
+	Status      string `json:"status"` // "included", "active", "available"
+	SubID       string `json:"-"`
+	CanToggle   bool   `json:"-"`
+}
+
+func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.BaseResource[*CustomerAddonRow] {
+	res := filament.NewResource[*CustomerAddonRow]("addon-choices").
+		ModelName("Add-on").PluralModelName("Add-ons").
+		NavigationGroup(group).NavigationIcon("heroicon-squares-plus").NavigationSort(3).
+		RecordID(func(r *CustomerAddonRow) string { return r.Key }).
+		CanCreate(func(*filament.Context) bool { return false }).
+		CanEdit(func(*filament.Context, *CustomerAddonRow) bool { return false }).
+		CanDelete(func(*filament.Context, *CustomerAddonRow) bool { return false }).
+		CanDeleteAny(func(*filament.Context) bool { return false })
+
+	statusLabels := map[string]string{"included": "Included in plan", "active": "Active", "available": "Available"}
+	statusColors := map[string]string{"included": "success", "active": "primary", "available": "gray"}
+
+	res.Table(func(t *tables.Table[*CustomerAddonRow]) *tables.Table[*CustomerAddonRow] {
+		return t.Columns(
+			tables.TextColumn[*CustomerAddonRow]("name").Label("Add-on").Weight("bold"),
+			tables.TextColumn[*CustomerAddonRow]("description").Label("Details"),
+			tables.TextColumn[*CustomerAddonRow]("price_text").Label("Price"),
+			tables.BadgeColumn[*CustomerAddonRow]("status").Label("Status").Labels(statusLabels).Colors(statusColors),
+		).Actions(
+			tables.Action[*CustomerAddonRow]("add").Label("Add to subscription").Icon("heroicon-plus-circle").Color("primary").
+				Visible(func(r *CustomerAddonRow) bool { return r.Status == "available" && r.CanToggle }).
+				Handle(func(ctx context.Context, r *CustomerAddonRow, _ map[string]any) error {
+					sub, err := b.Subscription(ctx, r.SubID)
+					if err != nil {
+						return plainErr(err)
+					}
+					if slices.Contains(sub.Addons, r.Key) {
+						return nil
+					}
+					next := append(slices.Clone(sub.Addons), r.Key)
+					_, err = b.SetSubscriptionAddons(ctx, sub.ID, next)
+					return plainErr(err)
+				}).SuccessMessage("Add-on added to your subscription"),
+			tables.Action[*CustomerAddonRow]("remove").Label("Remove").Icon("heroicon-minus-circle").Color("danger").
+				Visible(func(r *CustomerAddonRow) bool { return r.Status == "active" && r.CanToggle }).
+				RequiresConfirmation().
+				Handle(func(ctx context.Context, r *CustomerAddonRow, _ map[string]any) error {
+					sub, err := b.Subscription(ctx, r.SubID)
+					if err != nil {
+						return plainErr(err)
+					}
+					var kept []string
+					for _, k := range sub.Addons {
+						if k != r.Key {
+							kept = append(kept, k)
+						}
+					}
+					_, err = b.SetSubscriptionAddons(ctx, sub.ID, kept)
+					return plainErr(err)
+				}).SuccessMessage("Add-on removed from your subscription"),
+		)
+	})
+
+	buildRows := func(ctx *filament.Context) ([]*CustomerAddonRow, error) {
+		goCtx := ctx.GoContext()
+		addons, err := b.Addons(goCtx)
+		if err != nil {
+			return nil, err
+		}
+		var sub *saas.Subscription
+		var plan *saas.Plan
+		var price *saas.Price
+		if s, err := b.LiveSubscription(goCtx, o.TenantOf(ctx)); err == nil && s != nil {
+			sub = s
+			plan, _ = b.Plan(goCtx, s.PlanID)
+			price, _ = b.Price(goCtx, s.PriceID)
+		}
+		var out []*CustomerAddonRow
+		for _, a := range addons {
+			if a.Archived || !a.Public {
+				continue
+			}
+			row := &CustomerAddonRow{
+				ID:          a.ID,
+				Key:         a.Key,
+				Name:        a.Name,
+				Description: a.Description,
+				Status:      "available",
+				PriceText:   addonRow(a).PricesText,
+			}
+			if sub != nil {
+				row.SubID = sub.ID
+				row.CanToggle = sub.Status.Live()
+				if price != nil {
+					if amt, ok := a.PriceFor(sub.Currency, price.Interval); ok && amt > 0 {
+						row.PriceText = fmt.Sprintf("+ %s %.2f / %s", sub.Currency, float64(amt)/100.0, price.Interval)
+					}
+				}
+				switch {
+				case a.IncludedIn(plan):
+					row.Status = "included"
+					row.PriceText = "Included in plan"
+				case slices.Contains(sub.Addons, a.Key):
+					row.Status = "active"
+				}
+			}
+			out = append(out, row)
+		}
+		return out, nil
+	}
+
+	res.OnList(func(ctx *filament.Context, search, _, _ string, page, perPage int, _ map[string]string) ([]*CustomerAddonRow, int, error) {
+		rows, err := buildRows(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		if search != "" {
+			q := strings.ToLower(search)
+			var filtered []*CustomerAddonRow
+			for _, r := range rows {
+				if strings.Contains(strings.ToLower(r.Name+" "+r.Key+" "+r.Description), q) {
+					filtered = append(filtered, r)
+				}
+			}
+			rows = filtered
+		}
+		return pageOf(rows, page, perPage), len(rows), nil
+	})
+	res.OnFind(func(ctx *filament.Context, id string) (*CustomerAddonRow, error) {
+		rows, err := buildRows(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.Key == id || r.ID == id {
+				return r, nil
+			}
+		}
+		return nil, fmt.Errorf("record not found")
 	})
 	return res
 }

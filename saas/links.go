@@ -35,7 +35,16 @@ func (b *Billing) FeaturePlans() features.Plans {
 		if err != nil {
 			return "", nil, err
 		}
-		return p.Key, p.Features, nil
+		if len(s.Addons) == 0 {
+			return p.Key, p.Features, nil
+		}
+		addons := make([]*Addon, 0, len(s.Addons))
+		for _, k := range s.Addons {
+			if a, err := b.store.AddonByKey(ctx, k); err == nil {
+				addons = append(addons, a)
+			}
+		}
+		return p.Key, mergeAddonFeatures(p.Features, addons), nil
 	})
 }
 

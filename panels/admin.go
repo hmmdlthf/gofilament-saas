@@ -39,6 +39,7 @@ const timeLayout = "2006-01-02"
 // AdminResources are the super admin screens.
 type AdminResources struct {
 	Plans         *filament.BaseResource[*PlanRow]
+	Addons        *filament.BaseResource[*AddonRow]
 	Prices        *filament.BaseResource[*PriceRow]
 	Customers     *filament.BaseResource[*CustomerRow]
 	Subscriptions *filament.BaseResource[*SubscriptionRow]
@@ -48,9 +49,9 @@ type AdminResources struct {
 
 // Admin adds the billing screens to a central (super admin) panel.
 func Admin(p *filament.Panel, b *saas.Billing) AdminResources {
-	r := AdminResources{Plans: PlansResource(b), Prices: PricesResource(b), Customers: CustomersResource(b),
+	r := AdminResources{Plans: PlansResource(b), Addons: AddonsResource(b), Prices: PricesResource(b), Customers: CustomersResource(b),
 		Subscriptions: SubscriptionsResource(b), Invoices: InvoicesResource(b, nil), Dashboard: DashboardWidget(b)}
-	p.Resource(r.Plans).Resource(r.Prices).Resource(r.Customers).Resource(r.Subscriptions).Resource(r.Invoices)
+	p.Resource(r.Plans).Resource(r.Addons).Resource(r.Prices).Resource(r.Customers).Resource(r.Subscriptions).Resource(r.Invoices)
 	p.Widgets(r.Dashboard)
 	return r
 }
@@ -686,6 +687,7 @@ type SubscriptionRow struct {
 	*saas.Subscription
 	CustomerName string `json:"customer_name"`
 	PlanName     string `json:"plan_name"`
+	AddonsText   string `json:"addons_text"`
 	PriceText    string `json:"price_text"`
 	PeriodText   string `json:"period_text"`
 	Renews       string `json:"renews"`
@@ -712,6 +714,17 @@ func subscriptionRow(ctx context.Context, b *saas.Billing, s *saas.Subscription)
 	}
 	if p, err := b.Plan(ctx, s.PlanID); err == nil {
 		row.PlanName = p.Name
+	}
+	if len(s.Addons) > 0 {
+		names := make([]string, 0, len(s.Addons))
+		for _, k := range s.Addons {
+			if a, err := b.AddonByKey(ctx, k); err == nil {
+				names = append(names, a.Name)
+			} else {
+				names = append(names, k)
+			}
+		}
+		row.AddonsText = strings.Join(names, ", ")
 	}
 	if pr, err := b.Price(ctx, s.PriceID); err == nil {
 		row.PriceText = pr.Label()
@@ -759,6 +772,7 @@ func subscriptionColumns(t *tables.Table[*SubscriptionRow]) *tables.Table[*Subsc
 	return t.Columns(
 		tables.TextColumn[*SubscriptionRow]("customer_name").Label("Customer").Weight("bold"),
 		tables.TextColumn[*SubscriptionRow]("plan_name").Label("Plan"),
+		tables.TextColumn[*SubscriptionRow]("addons_text").Label("Add-ons"),
 		tables.TextColumn[*SubscriptionRow]("price_text").Label("Price"),
 		tables.BadgeColumn[*SubscriptionRow]("status").Label("Status").Colors(statusColors).Labels(statusLabels),
 		tables.TextColumn[*SubscriptionRow]("renews").Label("Next"),
@@ -791,6 +805,7 @@ func SubscriptionsResource(b *saas.Billing) *filament.BaseResource[*Subscription
 				return out
 			}),
 			forms.Select("price_id").Label("Plan and price").Required().OptionsUsing(priceOptions(b, false)),
+			forms.Select("addons").Label("Add-ons").Multiple().OptionsUsing(addonOptions(b, false)),
 			forms.TextInput("quantity").Label("Seats").Numeric().Default("1"),
 			forms.TextInput("trial_days").Label("Trial days").Numeric().HelperText("Blank uses the plan's trial."),
 		))
@@ -824,7 +839,7 @@ func SubscriptionsResource(b *saas.Billing) *filament.BaseResource[*Subscription
 	res.Relations(invs)
 	res.OnCreate(func(ctx *filament.Context, data map[string]any) error {
 		q, _ := strconv.Atoi(str(data["quantity"]))
-		req := saas.SubscribeRequest{PriceID: str(data["price_id"]), Quantity: q, Meta: map[string]string{"created_by": actor(ctx.GoContext())}}
+		req := saas.SubscribeRequest{PriceID: str(data["price_id"]), Addons: parseAddonKeys(data["addons"]), Quantity: q, Meta: map[string]string{"created_by": actor(ctx.GoContext())}}
 		if t := str(data["trial_days"]); t != "" {
 			n, err := strconv.Atoi(t)
 			if err != nil || n < 0 {
@@ -894,6 +909,19 @@ func subscriptionActions(b *saas.Billing, customer bool) []*tables.TableAction[*
 				_, err := b.ChangePlan(ctx, s.ID, req)
 				return plainErr(err)
 			}).SuccessMessage("Plan changed"),
+		tables.Action[*SubscriptionRow]("manage_addons").Label("Add-ons").Icon("heroicon-squares-plus").Color("info").
+			Visible(func(s *SubscriptionRow) bool { return s.Status.Live() }).
+			ModalHeading("Manage add-ons").
+			ModalDescription("Select feature add-ons for this subscription without changing its base plan. Add-ons included in the base plan are free.").
+			Form(func(f *forms.Form) *forms.Form {
+				return f.Schema(
+					forms.Select("addons").Label("Add-ons").Multiple().OptionsUsing(addonOptions(b, customer)),
+				)
+			}).
+			Handle(func(ctx context.Context, s *SubscriptionRow, data map[string]any) error {
+				_, err := b.SetSubscriptionAddons(ctx, s.ID, parseAddonKeys(data["addons"]))
+				return plainErr(err)
+			}).SuccessMessage("Add-ons updated"),
 		tables.Action[*SubscriptionRow]("cancel").Label("Cancel").Icon("heroicon-x-circle").Color("danger").
 			Visible(func(s *SubscriptionRow) bool {
 				return (s.Status.Live() && !s.CancelAtPeriodEnd) || s.Status == saas.Incomplete

@@ -116,7 +116,7 @@ func (b *Billing) Metrics(ctx context.Context) (*Metrics, error) {
 		if p.Interval == Yearly {
 			months *= 12
 		}
-		m.MRR[p.Currency] += p.total(s.Quantity) / months
+		m.MRR[p.Currency] += p.total(s.Quantity)/months + b.addonMRR(ctx, s, p)
 	}
 	return m, nil
 }

@@ -84,6 +84,87 @@ type Plan struct {
 	Version   int       `json:"version"`
 }
 
+// AddonPrice is what an add-on costs in one currency for monthly or yearly billing.
+type AddonPrice struct {
+	Currency string `json:"currency"`
+	Monthly  int64  `json:"monthly,omitempty"` // minor units per month
+	Yearly   int64  `json:"yearly,omitempty"`  // minor units per year
+}
+
+// Addon is an optional feature pack (for example "ecommerce") that can be
+// attached to a Subscription. When a subscription's base Plan already includes
+// all of the add-on's features, the add-on is not billed separately.
+type Addon struct {
+	ID          string                `json:"id"`
+	Key         string                `json:"key"`
+	Name        string                `json:"name"`
+	Description string                `json:"description,omitempty"`
+	Features    map[string]any        `json:"features,omitempty"`
+	Prices      map[string]AddonPrice `json:"prices,omitempty"` // currency -> monthly/yearly
+	Public      bool                  `json:"public"`
+	Archived    bool                  `json:"archived"`
+	Sort        int                   `json:"sort"`
+	CreatedAt   time.Time             `json:"created_at"`
+	UpdatedAt   time.Time             `json:"updated_at"`
+	Version     int                   `json:"version"`
+}
+
+// PriceFor returns the minor-unit amount for currency and interval, if configured.
+func (a *Addon) PriceFor(currency string, interval Interval) (int64, bool) {
+	if a == nil || len(a.Prices) == 0 {
+		return 0, false
+	}
+	for k, pr := range a.Prices {
+		if k == currency || (currency != "" && len(k) == len(currency) && (k[0]|32) == (currency[0]|32) && eqFold(k, currency)) {
+			if interval == Yearly {
+				return pr.Yearly, pr.Yearly > 0
+			}
+			return pr.Monthly, pr.Monthly > 0
+		}
+	}
+	return 0, false
+}
+
+func eqFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 32
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 32
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+// IncludedIn reports whether all features granted by this add-on are already
+// present on plan.
+func (a *Addon) IncludedIn(plan *Plan) bool {
+	if a == nil || plan == nil || len(a.Features) == 0 || len(plan.Features) == 0 {
+		return false
+	}
+	for k, want := range a.Features {
+		got, ok := plan.Features[k]
+		if !ok {
+			return false
+		}
+		if wb, ok := want.(bool); ok && wb {
+			gb, gok := got.(bool)
+			if !gok || !gb {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Price is what a plan costs in one currency and interval.
 type Price struct {
 	ID            string     `json:"id"`
@@ -170,6 +251,7 @@ type Subscription struct {
 	TenantID   string     `json:"tenant_id"`
 	PlanID     string     `json:"plan_id"`
 	PriceID    string     `json:"price_id"`
+	Addons     []string   `json:"addons,omitempty"`
 	Quantity   int        `json:"quantity"`
 	Status     Status     `json:"status"`
 	Collection Collection `json:"collection"`
