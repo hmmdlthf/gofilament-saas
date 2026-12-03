@@ -70,7 +70,9 @@ func (b *Billing) SaveAddon(ctx context.Context, a *Addon) (*Addon, error) {
 }
 
 // Addon returns an add-on by ID.
-func (b *Billing) Addon(ctx context.Context, id string) (*Addon, error) { return b.store.Addon(ctx, id) }
+func (b *Billing) Addon(ctx context.Context, id string) (*Addon, error) {
+	return b.store.Addon(ctx, id)
+}
 
 // AddonByKey returns an add-on by key.
 func (b *Billing) AddonByKey(ctx context.Context, key string) (*Addon, error) {
