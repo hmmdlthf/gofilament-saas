@@ -346,6 +346,7 @@ func (b *Billing) SaveCard(ctx context.Context, customerID, gatewayID, successUR
 // SubscribeRequest starts a subscription.
 type SubscribeRequest struct {
 	PriceID  string
+	Addons   []string
 	Quantity int // seats, for per-seat prices; default 1
 	// TrialDays overrides the plan's trial (nil uses the plan's; 0 none).
 	// Gateway-run subscriptions don't have trials.
@@ -390,9 +391,13 @@ func (b *Billing) Subscribe(ctx context.Context, customerID string, req Subscrib
 	if req.TrialDays != nil {
 		trial = *req.TrialDays
 	}
+	addons, err := b.normalizeAddons(ctx, req.Addons, nil)
+	if err != nil {
+		return nil, err
+	}
 	now := b.now()
 	s := &Subscription{ID: newID("sub"), CustomerID: c.ID, TenantID: c.TenantID, PlanID: plan.ID, PriceID: price.ID,
-		Quantity: req.Quantity, Collection: price.Collection, Currency: price.Currency, Meta: req.Meta, BilledTo: req.BilledTo,
+		Addons: addons, Quantity: req.Quantity, Collection: price.Collection, Currency: price.Currency, Meta: req.Meta, BilledTo: req.BilledTo,
 		CreatedAt: now, UpdatedAt: now}
 	if s.BilledTo != "" {
 		if price.Collection == CollectGateway {
@@ -574,6 +579,7 @@ func (b *Billing) periodInvoice(ctx context.Context, s *Subscription, c *Custome
 		lines[0].UnitAmount, lines[0].Amount = 0, 0
 		lines[0].Quantity = 1
 	}
+	lines = append(lines, b.subscriptionAddonLines(ctx, s, plan, price, from, to, tax)...)
 	lines = append(lines, extra...)
 	return b.issue(ctx, s, c, ref, lines)
 }

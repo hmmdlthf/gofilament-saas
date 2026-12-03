@@ -20,6 +20,12 @@ type Store interface {
 	PlanByKey(ctx context.Context, key string) (*Plan, error)
 	Plans(ctx context.Context) ([]*Plan, error)
 
+	CreateAddon(ctx context.Context, a *Addon) error // ErrDuplicate for a used key
+	UpdateAddon(ctx context.Context, a *Addon) error
+	Addon(ctx context.Context, id string) (*Addon, error)
+	AddonByKey(ctx context.Context, key string) (*Addon, error)
+	Addons(ctx context.Context) ([]*Addon, error)
+
 	CreatePrice(ctx context.Context, p *Price) error
 	UpdatePrice(ctx context.Context, p *Price) error
 	Price(ctx context.Context, id string) (*Price, error)
@@ -91,6 +97,7 @@ func contains(search string, fields ...string) bool {
 type MemoryStore struct {
 	mu        sync.RWMutex
 	plans     map[string][]byte
+	addons    map[string][]byte
 	prices    map[string][]byte
 	customers map[string][]byte
 	subs      map[string][]byte
@@ -98,7 +105,7 @@ type MemoryStore struct {
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{plans: map[string][]byte{}, prices: map[string][]byte{}, customers: map[string][]byte{}, subs: map[string][]byte{}}
+	return &MemoryStore{plans: map[string][]byte{}, addons: map[string][]byte{}, prices: map[string][]byte{}, customers: map[string][]byte{}, subs: map[string][]byte{}}
 }
 
 func load[T any](m map[string][]byte, id string) (*T, error) {
@@ -200,6 +207,68 @@ func (s *MemoryStore) PlanByKey(_ context.Context, key string) (*Plan, error) {
 		}
 	}
 	return nil, ErrNotFound
+}
+
+func (s *MemoryStore) CreateAddon(_ context.Context, a *Addon) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.addons == nil {
+		s.addons = map[string][]byte{}
+	}
+	for _, x := range all[Addon](s.addons) {
+		if x.Key == a.Key {
+			return ErrDuplicate
+		}
+	}
+	return put(s.addons, a.ID, a, &a.Version, false)
+}
+
+func (s *MemoryStore) UpdateAddon(_ context.Context, a *Addon) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.addons == nil {
+		s.addons = map[string][]byte{}
+	}
+	for _, x := range all[Addon](s.addons) {
+		if x.Key == a.Key && x.ID != a.ID {
+			return ErrDuplicate
+		}
+	}
+	return put(s.addons, a.ID, a, &a.Version, true)
+}
+
+func (s *MemoryStore) Addon(_ context.Context, id string) (*Addon, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return load[Addon](s.addons, id)
+}
+
+func (s *MemoryStore) AddonByKey(_ context.Context, key string) (*Addon, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, a := range all[Addon](s.addons) {
+		if a.Key == key {
+			return a, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (s *MemoryStore) Addons(_ context.Context) ([]*Addon, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := all[Addon](s.addons)
+	sortAddons(out)
+	return out, nil
+}
+
+func sortAddons(out []*Addon) {
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Sort != out[j].Sort {
+			return out[i].Sort < out[j].Sort
+		}
+		return out[i].Name < out[j].Name
+	})
 }
 
 func sortPlans(out []*Plan) {

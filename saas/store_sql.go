@@ -17,9 +17,9 @@ import (
 // saas_customers, saas_subscriptions with the given prefix) on SQLite, MySQL
 // or Postgres. Searchable fields are columns; the record is a JSON body.
 type SQLStore struct {
-	db                        *sql.DB
-	d                         database.Dialect
-	plans, prices, cust, subs string
+	db                                *sql.DB
+	d                                 database.Dialect
+	plans, addons, prices, cust, subs string
 }
 
 // NewSQLStore returns the store; call Migrate before use.
@@ -28,9 +28,9 @@ func NewSQLStore(db *sql.DB, dialect database.Dialect, prefix ...string) (*SQLSt
 	if len(prefix) > 0 {
 		p = prefix[0]
 	}
-	s := &SQLStore{db: db, d: dialect, plans: p + "saas_plans", prices: p + "saas_prices", cust: p + "saas_customers",
+	s := &SQLStore{db: db, d: dialect, plans: p + "saas_plans", addons: p + "saas_addons", prices: p + "saas_prices", cust: p + "saas_customers",
 		subs: p + "saas_subscriptions"}
-	for _, t := range []string{s.plans, s.prices, s.cust, s.subs} {
+	for _, t := range []string{s.plans, s.addons, s.prices, s.cust, s.subs} {
 		if !database.ValidIdentifier(t) {
 			return nil, fmt.Errorf("saas: invalid table name %q", t)
 		}
@@ -50,6 +50,8 @@ func (s *SQLStore) Migrate(ctx context.Context) error {
 	stmts := []string{
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, plan_key %s NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
 			version INTEGER NOT NULL DEFAULT 0, body %s NOT NULL)`, s.plans, k, k, text),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, addon_key %s NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
+			version INTEGER NOT NULL DEFAULT 0, body %s NOT NULL)`, s.addons, k, k, text),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, plan_id %s NOT NULL,
 			version INTEGER NOT NULL DEFAULT 0, body %s NOT NULL)`, s.prices, k, k, text),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, tenant_id %s NOT NULL, name %s, email %s,
@@ -70,6 +72,7 @@ func (s *SQLStore) Migrate(ctx context.Context) error {
 		unique            bool
 	}{
 		{s.plans, "key", "plan_key", true},
+		{s.addons, "key", "addon_key", true},
 		{s.prices, "plan", "plan_id", false},
 		{s.cust, "tenant", "tenant_id", true},
 		{s.cust, "created", "created_at", false},
@@ -206,6 +209,40 @@ func (s *SQLStore) PlanByKey(ctx context.Context, key string) (*Plan, error) {
 func (s *SQLStore) Plans(ctx context.Context) ([]*Plan, error) {
 	out, err := list[Plan](ctx, s, "SELECT body FROM "+s.plans)
 	sortPlans(out)
+	return out, err
+}
+
+func (s *SQLStore) CreateAddon(ctx context.Context, a *Addon) error {
+	b, err := body(a)
+	if err != nil {
+		return err
+	}
+	return s.insert(ctx, s.addons, []string{"id", "addon_key", "sort", "version", "body"}, []any{a.ID, a.Key, a.Sort, a.Version, b},
+		func() bool { _, err := s.AddonByKey(ctx, a.Key); return err == nil })
+}
+
+func (s *SQLStore) UpdateAddon(ctx context.Context, a *Addon) error {
+	if other, err := s.AddonByKey(ctx, a.Key); err == nil && other.ID != a.ID {
+		return ErrDuplicate
+	}
+	b, err := bodyAt(a, &a.Version)
+	if err != nil {
+		return err
+	}
+	return s.update(ctx, s.addons, a.ID, &a.Version, []string{"addon_key", "sort", "body"}, []any{a.Key, a.Sort, b})
+}
+
+func (s *SQLStore) Addon(ctx context.Context, id string) (*Addon, error) {
+	return scan[Addon](s.db.QueryRowContext(ctx, s.q("SELECT body FROM "+s.addons+" WHERE id = ?"), id))
+}
+
+func (s *SQLStore) AddonByKey(ctx context.Context, key string) (*Addon, error) {
+	return scan[Addon](s.db.QueryRowContext(ctx, s.q("SELECT body FROM "+s.addons+" WHERE addon_key = ?"), key))
+}
+
+func (s *SQLStore) Addons(ctx context.Context) ([]*Addon, error) {
+	out, err := list[Addon](ctx, s, "SELECT body FROM "+s.addons)
+	sortAddons(out)
 	return out, err
 }
 
