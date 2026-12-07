@@ -43,6 +43,7 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
 - **Changing partner and delegated access:**
   - transfers with consent, disputes and effective dates;
   - GDAP-style access to customers' panels, approved by the customer and time-limited.
+- **AI connector tools** (read-only, for gofilament `Panel.MCP`): billing for the super admin and for a workspace, and each partner's customers, earnings and referrals. A reseller's AI also works in client workspaces through their delegated access. See [docs/ai-tools.md](docs/ai-tools.md).
 
 See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 

@@ -301,3 +301,43 @@ func (m *Manager) VerifyDelegation(ctx context.Context, token string) (*Delegati
 	}
 	return d, nil
 }
+
+// Delegations are the client workspaces partner partnerID can work in now,
+// for its user u (an AI connector's delegated client tools): its active,
+// unexpired grants whose customer it still looks after, as VerifyDelegation
+// would accept them. A partner that can't act gets none.
+func (m *Manager) Delegations(ctx context.Context, partnerID string, u Delegate) ([]*Delegation, error) {
+	if u.ID == "" {
+		return nil, fmt.Errorf("%w: who acts is required", ErrInvalid)
+	}
+	p, err := m.Partner(ctx, partnerID)
+	if err != nil {
+		return nil, err
+	}
+	if !p.Status.Live() {
+		return nil, nil
+	}
+	grants, _, err := m.AccessGrants(ctx, AccessQuery{PartnerID: p.ID, Status: AccessActive})
+	if err != nil {
+		return nil, err
+	}
+	now := m.now()
+	var out []*Delegation
+	for _, g := range grants {
+		if !g.Live(now) {
+			continue
+		}
+		if a, err := m.AttributionFor(ctx, g.TenantID); err != nil || a.PartnerID != p.ID {
+			continue
+		}
+		d := &Delegation{GrantID: g.ID, Delegate: u, PartnerID: p.ID, PartnerName: p.Name, TenantID: g.TenantID,
+			TenantName: g.TenantID, Role: g.Role, ExpiresAt: g.ExpiresAt}
+		if m.billing != nil {
+			if c, err := m.billing.CustomerByTenant(ctx, g.TenantID); err == nil && c.Name != "" {
+				d.TenantName = c.Name
+			}
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}

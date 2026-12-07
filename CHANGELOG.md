@@ -2,6 +2,20 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **AI connector tools** (`panels`, read-only providers for gofilament `Panel.MCP`; see [docs/ai-tools.md](docs/ai-tools.md)):
+  - `AdminTools`: `workspaces_list`, `workspaces_get`, `plans_list`, `subscriptions_list`, `invoices_list`, `revenue_summary`;
+  - `CustomerTools`: `billing_status`, `billing_invoices_list` (a workspace's own subscription);
+  - `ResellerTools`: `customers_list`, `customers_get`, `commissions_list`, `payouts_list`; `DistributorTools`: `resellers_list`, `resellers_get`; `AgentTools`: `referrals_list`, `commissions_summary`;
+  - `ResellerDelegate`: a `filament.MCPDelegate` whose grants are the reseller's approved, unexpired access to its customers, so its AI gets `clients_list` and `client_<tool>`.
+  - Each tool names a permission (`ToolOptions.Ability`, default the matching screen's `<slug>.viewAny`) and an area (`ToolOptions.Group`, default the screens' menu group). No contact details, tax ids, card details or signed links are returned.
+- `partners.Manager.Delegations`: the client workspaces a partner user can work in now.
+
+### Changed
+- Requires golaravel v1.33.0 and gofilament v1.68.0.
+
 ## [v0.8.0] - 2026-12-01
 
 ### Added
