@@ -43,6 +43,7 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
 - **Changing partner and delegated access:**
   - transfers with consent, disputes and effective dates;
   - GDAP-style access to customers' panels, approved by the customer and time-limited.
+- **AI connector tools** (read-only, for gofilament `Panel.MCP`): billing for the super admin and for a workspace, and each partner's customers, earnings and referrals. A reseller's AI also works in client workspaces through their delegated access. See [docs/ai-tools.md](docs/ai-tools.md).
 
 See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 
@@ -70,11 +71,11 @@ panels.Agent(partnerPanel, pm)
 The module path is `github.com/golaravel/gofilament-saas`, served from this repository. Its dependencies are served from `github.com/hmmdlthf` the same way:
 
 ```
-require github.com/golaravel/gofilament-saas v0.7.0
+require github.com/golaravel/gofilament-saas v0.10.0
 
-replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.7.0
-replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.59.0
-replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.26.1
+replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.10.0
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.68.0
+replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.33.0
 ```
 
 ## Status
