@@ -2,7 +2,7 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v0.10.0] - 2026-12-07
 
 ### Added
 - **AI connector tools** (`panels`, read-only providers for gofilament `Panel.MCP`; see [docs/ai-tools.md](docs/ai-tools.md)):
