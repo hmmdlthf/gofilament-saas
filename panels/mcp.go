@@ -529,10 +529,65 @@ func payoutsTool(m *partners.Manager, o AgentOptions, to ToolOptions, group stri
 	}
 }
 
+// statementsTool lists a partner's monthly statements: the bills it got
+// (from the platform or its distributor) and, with issued, the ones a
+// distributor sent its resellers.
+func statementsTool(m *partners.Manager, o AgentOptions, to ToolOptions, group string, issued bool, allow func(context.Context, *mcp.Caller) bool) mcp.Tool {
+	desc := "Your monthly statements (bills for your customers' subscriptions), newest first: month, total (decimal string in " +
+		"its currency), due date and state (open, overdue, paid, void)."
+	input := map[string]mcp.Schema{"status": mcp.Enum("Only statements in this state", "open", "paid", "void")}
+	if issued {
+		desc += " With issued=true, the statements you sent your resellers instead."
+		input["issued"] = mcp.Boolean("The statements you issued your resellers (default: the ones you received)")
+	}
+	return mcp.Tool{
+		Name: "statements_list", Title: "List statements", Group: group, Ability: to.ability("partner-statements.viewAny"),
+		Description: desc + " Returns {items, next_cursor, total}. Changes nothing.",
+		Input:       pagingProps(input),
+		Annotations: readOnlyTool,
+		Allow:       allow,
+		Handle: func(ctx context.Context, _ *mcp.Caller, a mcp.Args) (mcp.Result, error) {
+			page, limit, bad := toolPage(a)
+			if bad != nil {
+				return *bad, nil
+			}
+			p, err := partnerFor(ctx, o)
+			if err != nil {
+				return mcp.Error(err.Error()), nil
+			}
+			status := partners.StatementStatus(a.String("status"))
+			if status != "" && status != partners.StatementOpen && status != partners.StatementPaid && status != partners.StatementVoid {
+				return mcp.Error(fmt.Sprintf("status %q is not one of open, paid, void", status)), nil
+			}
+			q := partners.StatementQuery{BuyerID: p.ID, Status: status, Page: page, PerPage: limit}
+			if issued && a.Bool("issued") {
+				q.BuyerID, q.SellerID = "", &p.ID
+			}
+			list, n, err := m.Statements(ctx, q)
+			if err != nil {
+				return mcp.Result{}, err
+			}
+			items := make([]map[string]any, 0, len(list))
+			for _, st := range list {
+				v := statementView(ctx, m, st, false)
+				it := map[string]any{"id": st.ID, "month": st.Month, "invoice": st.InvoiceNumber, "from": v.Seller, "to": v.Buyer,
+					"currency": st.Currency, "total": money(st.Total, st.Currency), "lines": st.Lines, "issued": v.Issued, "due": v.DueText,
+					"state": strings.ToLower(v.State)}
+				if !st.PaidAt.IsZero() {
+					it["paid"] = day(st.PaidAt)
+				}
+				items = append(items, it)
+			}
+			return listResult(items, page, limit, n), nil
+		},
+	}
+}
+
 // ResellerTools are a reseller's tools: customers_list and customers_get
 // (its customers with their plan, status and its access to their
 // workspace) and, for resellers the platform pays, commissions_list and
-// payouts_list (its Earnings and Payouts screens). The client workspaces'
+// payouts_list (its Earnings and Payouts screens); for resellers a
+// partner bills, statements_list (its Bills screen). The client workspaces'
 // own tools come from ResellerDelegate. o is what Reseller got.
 func ResellerTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp.Provider {
 	to := toolOpts(opts)
@@ -543,6 +598,10 @@ func ResellerTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp
 	earns := func(ctx context.Context, c *mcp.Caller) bool {
 		fc := callerContext(ctx, c)
 		return reseller(ctx, c) && fc != nil && !partnerBills(fc, o)
+	}
+	billed := func(ctx context.Context, c *mcp.Caller) bool {
+		fc := callerContext(ctx, c)
+		return reseller(ctx, c) && fc != nil && partnerBills(fc, o)
 	}
 	accessOf := func(ctx context.Context, partnerID, tenant string) map[string]any {
 		grants, _, err := m.AccessGrants(ctx, partners.AccessQuery{PartnerID: partnerID, TenantID: tenant})
@@ -629,6 +688,7 @@ func ResellerTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp
 		},
 		commissionsTool(m, o, to, group, earns),
 		payoutsTool(m, o, to, group, earns),
+		statementsTool(m, o, to, group, false, billed),
 	}}
 }
 
@@ -669,7 +729,8 @@ func ResellerDelegate(target *filament.Panel, m *partners.Manager, o AgentOption
 
 // DistributorTools are a distributor's tools: resellers_list and
 // resellers_get (its resellers, as its Resellers screen shows them, without
-// contact details). o is what Distributor got.
+// contact details) and statements_list (the statements it got and, with
+// issued, the ones it sent its resellers). o is what Distributor got.
 func DistributorTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp.Provider {
 	to := toolOpts(opts)
 	o = o.withDefaults(m)
@@ -689,6 +750,7 @@ func DistributorTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) 
 		return d, nil
 	}
 	return mcp.Set{Tools: []mcp.Tool{
+		statementsTool(m, o, to, group, true, distributor),
 		{
 			Name: "resellers_list", Title: "List your resellers", Group: group, Ability: to.ability("my-resellers.viewAny"),
 			Description: "The resellers you supply: tier, status and how they are billed. Contact details are not included. " +
@@ -741,15 +803,18 @@ func DistributorTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) 
 }
 
 // AgentTools are an agent's tools: referrals_list (the customers it
-// referred, with only what the partner may see) and commissions_summary
-// (its balances, customers, tier and progress to the next tier, as its
-// dashboard shows them). o is what Agent got.
+// referred, with only what the partner may see), commissions_summary (its
+// balances, customers, tier and progress to the next tier, as its
+// dashboard shows them), and commissions_list and payouts_list (its
+// Commissions and Payouts screens). o is what Agent got.
 func AgentTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp.Provider {
 	to := toolOpts(opts)
 	o = o.withDefaults(m)
 	group := payment.Pick(to.Group, o.NavigationGroup, "Partner program")
 	agent := hasPartner(m, o, "")
 	return mcp.Set{Tools: []mcp.Tool{
+		commissionsTool(m, o, to, group, agent),
+		payoutsTool(m, o, to, group, agent),
 		{
 			Name: "referrals_list", Title: "List your referrals", Group: group, Ability: to.ability("referred-customers.viewAny"),
 			Description: "The customers you referred, newest first: plan, status (paying, trial, payment late, no longer yours), " +
