@@ -328,6 +328,10 @@ func TestAITools(t *testing.T) {
 				t.Fatalf("reseller tools %v: no %s", names, want)
 			}
 		}
+		// the platform pays it: earnings, not bills
+		if slices.Contains(names, "statements_list") {
+			t.Fatalf("reseller the platform pays has statements_list: %v", names)
+		}
 		if slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "client_") }) {
 			t.Fatalf("client tools without access: %v", names)
 		}
@@ -387,8 +391,19 @@ func TestAITools(t *testing.T) {
 		}
 		c := client(agentPanel, "pat", ag.TenantID)
 		names := c.tools()
-		if !slices.Contains(names, "referrals_list") || !slices.Contains(names, "commissions_summary") || slices.Contains(names, "customers_list") {
+		for _, want := range []string{"referrals_list", "commissions_summary", "commissions_list", "payouts_list"} {
+			if !slices.Contains(names, want) {
+				t.Fatalf("agent tools %v: no %s", names, want)
+			}
+		}
+		if slices.Contains(names, "customers_list") || slices.Contains(names, "statements_list") {
 			t.Fatalf("agent tools: %v", names)
+		}
+		if out := c.ok("commissions_list", map[string]any{"status": "pending"}); !strings.Contains(out, `"items":[]`) {
+			t.Fatalf("commissions_list: %s", out)
+		}
+		if out := c.ok("payouts_list", nil); !strings.Contains(out, `"items":[]`) {
+			t.Fatalf("payouts_list: %s", out)
 		}
 		if out := c.ok("referrals_list", nil); !strings.Contains(out, `"total":1`) || !strings.Contains(out, `"plan":"Pro"`) || strings.Contains(out, "boss@acme.test") {
 			t.Fatalf("referrals_list: %s", out)
@@ -413,6 +428,17 @@ func TestAITools(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := client(distPanel, "pat", d.TenantID)
+		if names := c.tools(); !slices.Contains(names, "statements_list") || slices.Contains(names, "commissions_list") {
+			t.Fatalf("distributor tools: %v", names)
+		}
+		for _, args := range []map[string]any{nil, {"issued": true, "status": "open"}} {
+			if out := c.ok("statements_list", args); !strings.Contains(out, `"items":[]`) {
+				t.Fatalf("statements_list %v: %s", args, out)
+			}
+		}
+		if out := c.call("statements_list", map[string]any{"status": "late"}); !out.Result.IsError && out.Error == nil {
+			t.Fatalf("bad status accepted: %s", out.text())
+		}
 		if out := c.ok("resellers_list", nil); !strings.Contains(out, `"name":"Shop"`) || strings.Contains(out, "shop@shop.test") {
 			t.Fatalf("resellers_list: %s", out)
 		}

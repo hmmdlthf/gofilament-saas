@@ -2,6 +2,13 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- AI connector tools for partners: `AgentTools` adds `commissions_list` and `payouts_list` (an agent's Commissions and
+  Payouts screens); `DistributorTools` adds `statements_list` (the statements it got, or with `issued` the ones it sent
+  its resellers); `ResellerTools` adds `statements_list` for resellers a partner bills (their Bills screen).
+
 ## [v0.10.0] - 2026-12-07
 
 ### Added

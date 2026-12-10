@@ -31,10 +31,13 @@ Pass the same options the screens got (`CustomerOptions`, `AgentOptions`).
 | | `billing_invoices_list` | the workspace's subscription invoices (named so it doesn't clash with an app's own `invoices_list`) |
 | `ResellerTools` | `customers_list`, `customers_get` | the reseller's customers: plan, status, next renewal, its access to their workspace |
 | | `commissions_list`, `payouts_list` | earnings and payouts (resellers the platform pays, as their screens) |
+| | `statements_list` | monthly statements (resellers a partner bills, as their Bills screen); `status`, paging |
 | `ResellerDelegate` | `clients_list`, `client_<tool>` | client workspaces with active access, and their panel's tools (gofilament `MCPDelegate`) |
 | `DistributorTools` | `resellers_list`, `resellers_get` | the distributor's resellers: tier, status, billing, customers |
+| | `statements_list` | statements the distributor got, or with `issued` the ones it sent its resellers; `status`, paging |
 | `AgentTools` | `referrals_list` | referred customers, with only what the partner may see |
 | | `commissions_summary` | balances (owed, on hold, in transit), customers, tier, next tier's criteria |
+| | `commissions_list`, `payouts_list` | the agent's commissions (`status`, `search`) and payouts, as its screens |
 
 Lists take `limit` (1–50, default 20) and `cursor` and return `{items, next_cursor, total}`. Money is a decimal
 string next to its currency.
@@ -47,7 +50,7 @@ connection areas) apply:
 - `ToolOptions.Ability` is the permission of every tool in the set; default each tool's screen permission
   (`customers.viewAny`, `plans.viewAny`, `subscriptions.viewAny`, `invoices.viewAny`, `billing.viewAny`,
   `billing-invoices.viewAny`, `partner-customers.viewAny`, `partner-commissions.viewAny`, `partner-payouts.viewAny`,
-  `my-resellers.viewAny`, `referred-customers.viewAny`). Apps with their own permissions pass theirs
+  `my-resellers.viewAny`, `referred-customers.viewAny`, `partner-statements.viewAny`). Apps with their own permissions pass theirs
   (gopos: `platform.manage`, `billing.view`).
 - `ToolOptions.Group` is the area; default the screens' menu group (`Group`, `CustomerOptions.NavigationGroup`,
   `AgentOptions.NavigationGroup`).
