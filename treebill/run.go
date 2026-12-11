@@ -64,7 +64,7 @@ func (b *Billing) runIssuer(ctx context.Context, p *Profile, res *RunResult) {
 	// under, before a renewal on the 1st applies a lower.
 	b.runMonthly(ctx, p, loc, today, ags, res)
 	for _, a := range ags {
-		if a.Status == StatusActive && a.inAdvance() {
+		if a.inAdvance() { // an ended agreement still gets its current period invoiced, but never rolls
 			if err := b.runPeriods(ctx, p, loc, today, a.ID, res); err != nil {
 				res.fail(fmt.Errorf("treebill: periods of %s: %w", a.ID, err))
 			}
@@ -109,7 +109,11 @@ func (b *Billing) runPeriods(ctx context.Context, p *Profile, loc *time.Location
 	if err != nil {
 		return err
 	}
-	if a.Status != StatusActive || !a.inAdvance() {
+	if !a.inAdvance() {
+		return nil
+	}
+	ended := a.Status != StatusActive
+	if ended && (a.PeriodStart.IsZero() || a.End == nil || !a.PeriodStart.Before(*a.End)) {
 		return nil
 	}
 	if a.PeriodStart.IsZero() {
@@ -128,7 +132,7 @@ func (b *Billing) runPeriods(ctx context.Context, p *Profile, loc *time.Location
 			res.Invoices++
 		}
 		next := a.PeriodEnd
-		if today.Before(next) || (a.End != nil && !next.Before(*a.End)) {
+		if ended || today.Before(next) || (a.End != nil && !next.Before(*a.End)) {
 			return nil
 		}
 		keep := a.Raises[:0:0]
@@ -175,10 +179,10 @@ func periodInvoice(p *Profile, loc *time.Location, a *Agreement) *invoice.Invoic
 	l := invoice.Line{PeriodStart: a.PeriodStart.In(loc), PeriodEnd: a.PeriodEnd.In(loc), Tax: vat(p), Ref: a.ID,
 		Meta: map[string]string{metaAgreement: a.ID}}
 	if a.Kind == KindUnitBlock {
-		l.Description = fmt.Sprintf("%s: %d units, %s – %s", label(a), a.Units, a.PeriodStart, last)
+		l.Description = fmt.Sprintf("%s — %d units, %s – %s", label(a), a.Units, a.PeriodStart, last)
 		l.Quantity, l.UnitAmount = int64(a.Units), a.UnitPrice
 	} else {
-		l.Description = fmt.Sprintf("%s, %s – %s", label(a), a.PeriodStart, last)
+		l.Description = fmt.Sprintf("%s — %s – %s", label(a), a.PeriodStart, last)
 		l.Quantity, l.UnitAmount = 1, a.Amount
 	}
 	return &invoice.Invoice{Currency: a.Currency, Lines: []invoice.Line{l}}
@@ -343,9 +347,9 @@ func (b *Billing) monthInvoice(ctx context.Context, p *Profile, loc *time.Locati
 		}
 		l := invoice.Line{Quantity: qty, UnitAmount: a.DailyRate, Tax: vat(p), PeriodStart: lo.In(loc), PeriodEnd: hi.In(loc),
 			Ref: a.ID, Meta: map[string]string{metaAgreement: a.ID}}
-		l.Description = "Overage"
+		l.Description = label(a) + " — Overage"
 		if a.Kind == KindUnitDays {
-			l.Description = fmt.Sprintf("Unit-days %s – %s", lo, hi.AddDays(-1))
+			l.Description = fmt.Sprintf("%s — Unit-days %s – %s", label(a), lo, hi.AddDays(-1))
 		}
 		lines = append(lines, l)
 	}

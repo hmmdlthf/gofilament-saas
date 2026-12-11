@@ -141,7 +141,7 @@ func TestMonthlyInvoiceUnitDays(t *testing.T) {
 		t.Fatalf("lines = %+v", inv.Lines)
 	}
 	l := inv.Lines[0]
-	if l.Description != "Unit-days 2026-11-01 – 2026-11-30" || l.Quantity != 120 || l.UnitAmount != 50 || l.Tax == nil || l.Tax.Name != "VAT" || l.Tax.Rate != 1500 {
+	if l.Description != "Units — Unit-days 2026-11-01 – 2026-11-30" || l.Quantity != 120 || l.UnitAmount != 50 || l.Tax == nil || l.Tax.Name != "VAT" || l.Tax.Rate != 1500 {
 		t.Errorf("line = %+v", l)
 	}
 	if inv.Customer.Name != "Tenant 2" {
@@ -166,7 +166,7 @@ func TestUnitDaysClippedToAgreementDates(t *testing.T) {
 	e.run(t)
 	inv := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:1:2:2026-11:SAR")
 	l := inv.Lines[0]
-	if l.Description != "Unit-days 2026-11-15 – 2026-11-19" || l.Quantity != 20 {
+	if l.Description != "Units — Unit-days 2026-11-15 – 2026-11-19" || l.Quantity != 20 {
 		t.Errorf("line = %+v", l)
 	}
 }
@@ -207,7 +207,7 @@ func TestRunDueResumesAfterDraft(t *testing.T) {
 	// a crash left this draft behind
 	draft, err := e.inv.CreateDraft(context.Background(), invoice.Invoice{IssuerID: "iss_tree_1", Currency: "SAR", Ref: "treebill:1:2:2026-11:SAR",
 		Customer: invoice.Party{ID: "2", Name: "Tenant 2"},
-		Lines:    []invoice.Line{{Description: "Unit-days 2026-11-01 – 2026-11-30", Quantity: 120, UnitAmount: 50}},
+		Lines:    []invoice.Line{{Description: "Units — Unit-days 2026-11-01 – 2026-11-30", Quantity: 120, UnitAmount: 50}},
 		Meta:     map[string]string{treebill.MetaIssuer: "1", treebill.MetaPayer: "2", treebill.MetaKind: "monthly"}})
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestBlockOverageBilledMonthly(t *testing.T) {
 	e.at(t, 2026, 12, 1, 0, 5)
 	e.run(t)
 	inv := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:1:2:2026-11:SAR")
-	if len(inv.Lines) != 1 || inv.Lines[0].Description != "Overage" || inv.Lines[0].Quantity != 20 || inv.Lines[0].UnitAmount != 40 {
+	if len(inv.Lines) != 1 || inv.Lines[0].Description != "Block — Overage" || inv.Lines[0].Quantity != 20 || inv.Lines[0].UnitAmount != 40 {
 		t.Errorf("lines = %+v", inv.Lines)
 	}
 }
@@ -519,7 +519,7 @@ func TestEndedAgreementLastMonth(t *testing.T) {
 	e.at(t, 2026, 12, 1, 0, 5)
 	e.run(t)
 	inv := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:1:2:2026-11:SAR")
-	if l := inv.Lines[0]; l.Description != "Unit-days 2026-11-01 – 2026-11-14" || l.Quantity != 56 {
+	if l := inv.Lines[0]; l.Description != "Units — Unit-days 2026-11-01 – 2026-11-14" || l.Quantity != 56 {
 		t.Errorf("line = %+v", l)
 	}
 	e.at(t, 2027, 1, 1, 0, 5)
@@ -620,5 +620,25 @@ func TestRunDueSyncsRaiseChargesAndDropsThemAtRenewal(t *testing.T) {
 	inv := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:period:"+a.ID+":2027-01-01")
 	if inv.Lines[0].Quantity != 15 {
 		t.Errorf("renewal quantity = %d", inv.Lines[0].Quantity)
+	}
+}
+
+func TestEndedBeforeFirstRunStillInvoicesItsPeriod(t *testing.T) {
+	e := newRunEnv(t, nil)
+	a := e.block(t, d(2026, 12, 1), treebill.IntervalMonthly, 3000, treebill.OverageBlock)
+	if _, err := e.b.EndAgreement(context.Background(), a.ID, d(2026, 12, 11), "ops"); err != nil {
+		t.Fatal(err)
+	}
+	res := e.run(t)
+	if res.Invoices != 1 || res.Periods != 0 || len(res.Errors) != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	inv := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:period:"+a.ID+":2026-12-01")
+	if inv.Lines[0].Description != "Block — 10 units, 2026-12-01 – 2026-12-31" {
+		t.Errorf("description = %q", inv.Lines[0].Description)
+	}
+	e.at(t, 2027, 2, 1, 0, 5) // an ended agreement never rolls
+	if r := e.run(t); r.Invoices != 0 || r.Periods != 0 {
+		t.Errorf("later run = %+v", r)
 	}
 }
