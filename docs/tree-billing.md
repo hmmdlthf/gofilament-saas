@@ -160,7 +160,7 @@ panels.TreeBillingRoutes(app.Router, b, opts) // PDF and proof downloads
 | Charges (`tree-charges`) | add and list one-off charges | `CanIssue` |
 | Issued invoices (`tree-issued`) | number, account, total, status, due, days overdue, a *Proof to review* badge; *Download PDF*, *View proof*, *Review proof* (accept with an amount, or reject with a reason), *Record payment* | `CanIssue` |
 | Bills (`tree-bills`) | invoices the tenant must pay, with their proofs and rejection reasons; *Download PDF*; **New proof of payment** uploads a receipt (invoice, amount, reference, file) | view: any tenant; upload: `CanPay` |
-| Usage (`tree-usage`) | the last 60 days of unit-days of the tenant's subtree as a table, and a bar chart widget on the dashboard | any tenant |
+| Usage (`tree-usage`) | the last 60 days of unit-days of the tenant's subtree as a table only (gofilament cannot put a chart inside a resource page, and a dashboard widget would show to every user of the host panel) | any tenant |
 
 Rules the screens enforce on the server, whatever the request says:
 
