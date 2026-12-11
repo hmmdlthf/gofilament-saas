@@ -224,3 +224,21 @@ func TestAddChargeIdempotentByRef(t *testing.T) {
 		t.Errorf("non-child payer: %v", err)
 	}
 }
+
+func TestSaveProfileDefaultsRules(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	p := validProfile("1")
+	p.Rules = treebill.Rules{}
+	got, err := e.b.SaveProfile(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (treebill.Rules{WarnDays: 1, BlockDays: 14, SuspendDays: 30}); got.Rules != want {
+		t.Errorf("default rules = %+v, want %+v", got.Rules, want)
+	}
+	p.Rules = treebill.Rules{WarnDays: 0, BlockDays: 7, SuspendDays: 7}
+	if got, err = e.b.SaveProfile(ctx, p); err != nil || got.Rules != p.Rules {
+		t.Errorf("explicit rules = %+v, %v", got, err)
+	}
+}

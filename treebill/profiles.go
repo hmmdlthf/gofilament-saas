@@ -72,6 +72,9 @@ func (b *Billing) SaveProfile(ctx context.Context, p Profile) (*Profile, error) 
 	if p.PaymentTermsDays == 0 {
 		p.PaymentTermsDays = defaultPaymentTerms
 	}
+	if p.Rules == (Rules{}) {
+		p.Rules = Rules{WarnDays: 1, BlockDays: 14, SuspendDays: 30}
+	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
