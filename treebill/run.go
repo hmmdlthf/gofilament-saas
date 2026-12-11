@@ -43,6 +43,7 @@ func (b *Billing) RunDue(ctx context.Context) (RunResult, error) {
 	for _, p := range profiles {
 		b.runIssuer(ctx, p, &res)
 	}
+	b.runStandings(ctx, &res)
 	return res, nil
 }
 
