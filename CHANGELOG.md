@@ -2,6 +2,20 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [v0.12.0] - 2026-12-11
+
+### Added
+- **Tree billing** (`treebill`): accounts in a tree bill the accounts directly below them with agreements (per unit-day, block of units, fixed fee) and one-off charges, issue monthly and in-advance invoices with `RunDue`, take bank-transfer payment proofs, and track each payer's standing (warning, blocked, suspended). See [docs/tree-billing.md](docs/tree-billing.md).
+- `panels.TreeBilling`: screens for the billing profile, agreements (as issuer and as payer), charges, issued invoices (review proofs, record payments), bills (upload proofs) and usage; `panels.TreeBillingRoutes` serves the signed PDF and proof downloads.
+- `treebill` accessors for the screens: `Files`, `Today`, `ZoneFor`, `DailyUnits`, `Invoice`, `InvoicePDF`, `InvoiceHTML`, `Proof` and `RecordPayment`.
+- `RunDue` holds a 30-minute lease (a `tree_lease` record) while it works: an overlapping run returns `RunResult.Skipped` and does nothing; a crashed holder delays the next run until the lease expires.
+- `Billing.HasOpenBilling`: an active agreement (as issuer or payer) or an open tree invoice (issued or owed), for hosts that refuse to delete such an account.
+- `CreateAgreement` refuses a `Start` before the first day of the issuer's current month, in its zone (no back-issuing).
+- `CanMove` lets units move inside an account that is blocked or suspended (the standing's cause is the source or one of its ancestors).
+- Days overdue on Issued and Bills are counted in the issuer's time zone; the invoice download is served with `Content-Security-Policy: sandbox` and answers 404 when it cannot be rendered; download links sign `treebill|<kind>|<id>|<exp>`.
+
 ## [v0.11.0] - 2026-12-10
 
 ### Added
