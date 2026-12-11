@@ -2,6 +2,15 @@
 
 All notable changes to **gofilament-saas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [v0.12.0] - 2026-12-11
+
+### Added
+- **Tree billing** (`treebill`): accounts in a tree bill the accounts directly below them with agreements (per unit-day, block of units, fixed fee) and one-off charges, issue monthly and in-advance invoices with `RunDue`, take bank-transfer payment proofs, and track each payer's standing (warning, blocked, suspended). See [docs/tree-billing.md](docs/tree-billing.md).
+- `panels.TreeBilling`: screens for the billing profile, agreements (as issuer and as payer), charges, issued invoices (review proofs, record payments), bills (upload proofs) and usage; `panels.TreeBillingRoutes` serves the signed PDF and proof downloads.
+- `treebill` accessors for the screens: `Files`, `Today`, `ZoneFor`, `DailyUnits`, `Invoice`, `InvoicePDF`, `InvoiceHTML`, `Proof` and `RecordPayment`.
+
 ## [v0.11.0] - 2026-12-10
 
 ### Added

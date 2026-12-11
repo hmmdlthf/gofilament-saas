@@ -47,6 +47,8 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
 
 See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 
+- **Tree billing:** each account in a tree bills the accounts directly below it, with proofs of payment and standing. See [docs/tree-billing.md](docs/tree-billing.md).
+
 ```go
 billing, _ := saas.New(saas.Options{Store: store, Payments: payments, Invoices: invoices, IssuerID: iss.ID,
 	GatewayID: "stripe", Events: ev, LinkKey: key, BaseURL: "https://app.example.com"})
