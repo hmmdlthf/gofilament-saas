@@ -134,7 +134,9 @@ func (b *Billing) issuerLocation(ctx context.Context, issuer string) (*time.Loca
 // ChangeUnits sets a unit_block agreement's units. A raise applies at once
 // and charges the extra units for the rest of the current period (remaining
 // days over period days, rounded half up), unless the agreement has not
-// started yet, when it only updates Units. A lower is kept as PendingUnits
+// started yet, when it only updates Units. The raise is saved on the
+// agreement first, then its charge is made; if that fails the error is
+// returned and SyncRaiseCharges completes it. A lower is kept as PendingUnits
 // and takes effect at the next period. Asking for the current units
 // withdraws a pending lower. by is who asked, for the log.
 func (b *Billing) ChangeUnits(ctx context.Context, id string, units int, by string) (*Agreement, error) {
@@ -160,9 +162,9 @@ func (b *Billing) ChangeUnits(ctx context.Context, id string, units int, by stri
 		a.PendingUnits = 0
 	default:
 		today := b.today(loc)
-		if !today.Before(a.Start) { // started: charge the rest of the period
-			if err := b.chargeRaise(ctx, a, units, today); err != nil {
-				return nil, err
+		if !today.Before(a.Start) { // started: record the raise for the rest of the period
+			if r, ok := raiseFor(a, units, today, cur.Version+1); ok {
+				a.Raises = append(a.Raises, r)
 			}
 		}
 		a.Units, a.PendingUnits = units, 0
@@ -171,35 +173,49 @@ func (b *Billing) ChangeUnits(ctx context.Context, id string, units int, by stri
 		return nil, err
 	}
 	b.log.InfoContext(ctx, "treebill: units changed", "agreement", a.ID, "from", was, "to", units, "by", by)
+	if err := b.SyncRaiseCharges(ctx, a.ID); err != nil {
+		return a, err // the raise is recorded; SyncRaiseCharges finishes it
+	}
 	return a, nil
 }
 
-// chargeRaise adds the prorated charge for raising a to units. It runs
-// before the agreement is saved, and its Ref makes a retry harmless. A second
-// raise on the same day gets its own Ref, so it is not mistaken for the first.
-func (b *Billing) chargeRaise(ctx context.Context, a *Agreement, units int, today Date) error {
+// raiseFor works out the prorated charge for raising a to units on today:
+// the extra units for the remaining days over the period days, rounded half
+// up. version is the agreement's version once the raise is saved; it makes
+// the Ref unique per change. ok is false when nothing is owed.
+func raiseFor(a *Agreement, units int, today Date, version int) (Raise, bool) {
 	periodDays := a.PeriodEnd.Sub(a.PeriodStart)
 	remaining := max(a.PeriodEnd.Sub(today), 0)
 	if periodDays <= 0 || remaining == 0 {
-		return nil
+		return Raise{}, false
 	}
-	extra := int64(units - a.Units)
-	amount := (extra*a.UnitPrice*int64(remaining)*2 + int64(periodDays)) / (2 * int64(periodDays))
+	amount := (int64(units-a.Units)*a.UnitPrice*int64(remaining)*2 + int64(periodDays)) / (2 * int64(periodDays))
 	if amount <= 0 {
-		return nil
+		return Raise{}, false
 	}
-	desc := fmt.Sprintf("%s: %d to %d units, %d of %d days", a.Name, a.Units, units, remaining, periodDays)
-	ref := fmt.Sprintf("agreement:%s:raise:%s", a.ID, today)
-	for {
-		c, err := b.AddCharge(ctx, Charge{IssuerID: a.IssuerID, PayerID: a.PayerID, Description: desc, Amount: amount, Ref: ref})
-		if err != nil {
+	return Raise{
+		Ref:         fmt.Sprintf("agreement:%s:raise:%s:v%d", a.ID, today, version),
+		Date:        today,
+		From:        a.Units,
+		To:          units,
+		Amount:      amount,
+		Description: fmt.Sprintf("%s: %d to %d units, %d of %d days", a.Name, a.Units, units, remaining, periodDays),
+	}, true
+}
+
+// SyncRaiseCharges creates the charge of every raise recorded on the
+// agreement that has none yet. It is idempotent: each raise has its own Ref.
+func (b *Billing) SyncRaiseCharges(ctx context.Context, agreementID string) error {
+	a, _, err := b.loadAgreement(ctx, agreementID)
+	if err != nil {
+		return err
+	}
+	for _, r := range a.Raises {
+		if _, err := b.AddCharge(ctx, Charge{IssuerID: a.IssuerID, PayerID: a.PayerID, Description: r.Description, Amount: r.Amount, Ref: r.Ref}); err != nil {
 			return err
 		}
-		if c.Description == desc {
-			return nil
-		}
-		ref += "+" // taken by another raise of the day
 	}
+	return nil
 }
 
 // EndAgreement sets the date an agreement ends. It becomes "ended" at once

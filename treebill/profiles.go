@@ -79,9 +79,11 @@ func (b *Billing) SaveProfile(ctx context.Context, p Profile) (*Profile, error) 
 		return nil, err
 	}
 	if p.Name == "" { // an unnamed profile takes the account's own name
-		if party, err := b.tree.Party(ctx, p.TenantID); err == nil {
-			p.Name = strings.TrimSpace(party.Name)
+		party, err := b.tree.Party(ctx, p.TenantID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
 		}
+		p.Name = strings.TrimSpace(party.Name)
 		if p.Name == "" {
 			p.Name = p.TenantID
 		}

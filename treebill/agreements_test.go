@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/treebill"
+	"github.com/golaravel/golaravel/pkg/invoice"
 )
 
 func d(y int, m time.Month, day int) treebill.Date { return treebill.Date{Year: y, Month: m, Day: day} }
@@ -174,7 +176,7 @@ func TestChangeUnitsRaiseChargesProrated(t *testing.T) {
 	}
 	c := list[0]
 	want := int64((5*3000*21*2 + 31) / 62) // 5 units, 21 of 31 days left, half up
-	if c.Ref != fmt.Sprintf("agreement:%s:raise:2026-12-11", a.ID) || c.Amount != want || c.Currency != "SAR" || c.PayerID != "2" {
+	if c.Ref != fmt.Sprintf("agreement:%s:raise:2026-12-11:v1", a.ID) || c.Amount != want || c.Currency != "SAR" || c.PayerID != "2" {
 		t.Errorf("charge = %+v, want amount %d", c, want)
 	}
 	back, _ := e.b.Agreement(ctx, a.ID)
@@ -194,8 +196,9 @@ func TestChangeUnitsSameDayRaisesBothCharge(t *testing.T) {
 	if _, err := e.b.ChangeUnits(ctx, a.ID, 20, "ops"); err != nil {
 		t.Fatal(err)
 	}
-	if _, n, _ := e.b.Charges(ctx, treebill.ChargeQuery{IssuerID: "1"}); n != 2 {
-		t.Errorf("charges = %d, want one per raise", n)
+	list, n, _ := e.b.Charges(ctx, treebill.ChargeQuery{IssuerID: "1"})
+	if n != 2 || list[0].Ref == list[1].Ref {
+		t.Errorf("charges = %d, want two with distinct refs: %+v", n, list)
 	}
 }
 
@@ -271,5 +274,92 @@ func TestEndAgreement(t *testing.T) {
 	}
 	if _, err := e.b.EndAgreement(ctx, a.ID, d(2026, 12, 12), "ops"); !errors.Is(err, treebill.ErrInvalid) {
 		t.Errorf("already ended: %v", err)
+	}
+}
+
+// flakyStore wraps a store: failCharges makes charge creation fail, and
+// beforeUpdate runs just before an agreement update.
+type flakyStore struct {
+	partners.Store
+	failCharges  bool
+	beforeUpdate func(d *partners.Doc)
+}
+
+func (f *flakyStore) Create(ctx context.Context, d *partners.Doc) error {
+	if f.failCharges && d.Kind == "tree_charge" {
+		return errors.New("disk on fire")
+	}
+	return f.Store.Create(ctx, d)
+}
+
+func (f *flakyStore) Update(ctx context.Context, d *partners.Doc) error {
+	if f.beforeUpdate != nil && d.Kind == "tree_agreement" {
+		f.beforeUpdate(d)
+	}
+	return f.Store.Update(ctx, d)
+}
+
+func flakyEnv(t *testing.T) (*env, *flakyStore) {
+	t.Helper()
+	fs := &flakyStore{Store: partners.NewMemoryStore()}
+	clk := &clock{t: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
+	b, err := treebill.New(treebill.Options{Store: fs, Invoices: invoice.New(invoice.Options{Now: clk.now}),
+		Tree: fakeTree{"2": "1", "3": "2"}, Now: clk.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &env{b: b, clock: clk}, fs
+}
+
+func TestRaiseSurvivesAFailedChargeAndSyncs(t *testing.T) {
+	e, fs := flakyEnv(t)
+	ctx := context.Background()
+	a := e.block(t, d(2026, 12, 1))
+	fs.failCharges = true
+	if _, err := e.b.ChangeUnits(ctx, a.ID, 15, "ops"); err == nil {
+		t.Fatal("charge failure was not reported")
+	}
+	got, _ := e.b.Agreement(ctx, a.ID)
+	if got.Units != 15 || len(got.Raises) != 1 {
+		t.Fatalf("recorded = units %d, raises %+v", got.Units, got.Raises)
+	}
+	if _, n, _ := e.b.Charges(ctx, treebill.ChargeQuery{IssuerID: "1"}); n != 0 {
+		t.Fatalf("charges before sync = %d", n)
+	}
+	fs.failCharges = false
+	for i := 0; i < 2; i++ { // syncing twice still makes one charge
+		if err := e.b.SyncRaiseCharges(ctx, a.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, n, _ := e.b.Charges(ctx, treebill.ChargeQuery{IssuerID: "1"})
+	if n != 1 || list[0].Ref != got.Raises[0].Ref || list[0].Amount != got.Raises[0].Amount {
+		t.Errorf("charges = %+v", list)
+	}
+}
+
+func TestChangeUnitsConflictWritesNoCharge(t *testing.T) {
+	e, fs := flakyEnv(t)
+	ctx := context.Background()
+	a := e.block(t, d(2026, 12, 1))
+	fs.beforeUpdate = func(d *partners.Doc) { // another writer gets in first
+		fs.beforeUpdate = nil
+		cur, _ := fs.Store.Get(ctx, d.Kind, d.ID)
+		if err := fs.Store.Update(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.b.ChangeUnits(ctx, a.ID, 15, "ops"); !errors.Is(err, partners.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+	if _, n, _ := e.b.Charges(ctx, treebill.ChargeQuery{IssuerID: "1"}); n != 0 {
+		t.Errorf("a lost save left %d charges", n)
+	}
+	// the retry sees fresh state and bills once
+	if _, err := e.b.ChangeUnits(ctx, a.ID, 15, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, _ := e.b.Charges(ctx, treebill.ChargeQuery{IssuerID: "1"}); n != 1 {
+		t.Errorf("charges after retry = %d", n)
 	}
 }

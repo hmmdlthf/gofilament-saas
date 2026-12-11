@@ -242,3 +242,33 @@ func TestSaveProfileDefaultsRules(t *testing.T) {
 		t.Errorf("explicit rules = %+v, %v", got, err)
 	}
 }
+
+type brokenTree struct {
+	fakeTree
+	err error
+}
+
+func (b brokenTree) Party(context.Context, string) (treebill.Party, error) {
+	return treebill.Party{}, b.err
+}
+
+func TestSaveProfileNameFallbackOnlyOnNotFound(t *testing.T) {
+	ctx := context.Background()
+	mk := func(err error) *treebill.Billing {
+		b, e := treebill.New(treebill.Options{Store: partners.NewMemoryStore(), Invoices: invoice.New(invoice.Options{}),
+			Tree: brokenTree{fakeTree{}, err}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	p := validProfile("1")
+	p.Name = ""
+	if got, err := mk(treebill.ErrNotFound).SaveProfile(ctx, p); err != nil || got.Name != "1" {
+		t.Errorf("not found: %+v, %v", got, err)
+	}
+	boom := errors.New("tree down")
+	if _, err := mk(boom).SaveProfile(ctx, p); !errors.Is(err, boom) {
+		t.Errorf("other error: %v", err)
+	}
+}

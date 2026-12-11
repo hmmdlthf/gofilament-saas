@@ -133,11 +133,22 @@ type Agreement struct {
 	Interval                    Interval
 	Overage                     Overage
 	Start                       Date
-	End                         *Date // nil: runs until ended
-	PendingUnits                int   // unit_block: a lower takes effect at the next period
+	End                         *Date   // nil: runs until ended
+	PendingUnits                int     // unit_block: a lower takes effect at the next period
+	Raises                      []Raise // unit_block: units raised mid-period, each billed by one charge
 	Status                      string
 	PeriodStart, PeriodEnd      Date // unit_block, fixed: the current in-advance period [start, end)
 	Version                     int
+}
+
+// Raise records one mid-period raise of units. Its charge has Ref as its Ref,
+// so it is made exactly once however often it is synced.
+type Raise struct {
+	Ref         string
+	Date        Date
+	From, To    int
+	Amount      int64
+	Description string
 }
 
 // Charge is a one-off amount an issuer bills a payer.
@@ -167,7 +178,7 @@ type Party struct{ Name, Address, TaxID, Country, Email string }
 type Tree interface {
 	Parent(ctx context.Context, tenant string) (parent string, ok bool, err error)
 	Ancestors(ctx context.Context, tenant string) ([]string, error) // parent first, root last
-	Party(ctx context.Context, tenant string) (Party, error)        // who an invoice is addressed to
+	Party(ctx context.Context, tenant string) (Party, error)        // who an invoice is addressed to; ErrNotFound if unknown
 }
 
 // Meter counts what a subtree uses.
