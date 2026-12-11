@@ -443,11 +443,19 @@ func TestTwoIssuersWithDifferentRules(t *testing.T) {
 	if _, err := e.b.SaveProfile(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	// tenant 4 owes 3 (strict rules) and, in a no-profile world, nobody else
-	e.owe(t, "3", "4", d(2026, 12, 6))
-	e.setNow(2026, 12, 11) // 5 days under strict rules: suspended
-	if s := e.level(t, "4"); s.Level != treebill.LevelSuspended || s.DaysOverdue < 5 {
-		t.Errorf("strict issuer: %+v", s)
+	// payer 4 owes lax issuer 1 (rules 1/14/30) an older invoice and strict
+	// issuer 3 (rules 1/3/5) a younger one; the strict one is the worse.
+	lax := e.owe(t, "1", "4", d(2026, 12, 1))    // 10 days: warning
+	strict := e.owe(t, "3", "4", d(2026, 12, 8)) // 3 days: blocked
+	e.setNow(2026, 12, 11)
+	s := e.level(t, "4")
+	if s.Level != treebill.LevelBlocked || s.InvoiceID != strict.ID || s.DaysOverdue != 3 {
+		t.Fatalf("standing = %+v (lax %s, strict %s)", s, lax.ID, strict.ID)
+	}
+	// once the strict invoice is paid, the lax one sets the level
+	e.pay(t, strict.ID)
+	if s := e.level(t, "4"); s.Level != treebill.LevelWarning || s.InvoiceID != lax.ID || s.DaysOverdue != 10 {
+		t.Errorf("after paying strict: %+v", s)
 	}
 }
 
