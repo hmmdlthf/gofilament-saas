@@ -133,9 +133,9 @@ type Agreement struct {
 	Interval                    Interval
 	Overage                     Overage
 	Start                       Date
-	End                         *Date   // nil: runs until ended
-	PendingUnits                int     // unit_block: a lower takes effect at the next period
-	Raises                      []Raise // unit_block: units raised mid-period, each billed by one charge
+	End                         *Date     // nil: runs until ended
+	PendingUnits                int       // unit_block: a lower takes effect at the next period
+	Raises                      []Raise   // unit_block: units raised mid-period, each billed by one charge
 	UnitsHistory                []UnitsAt // unit_block: the units in force from each date, oldest first; overage is priced per day against it
 	Status                      string
 	PeriodStart, PeriodEnd      Date // unit_block, fixed: the current in-advance period [start, end)

@@ -281,10 +281,10 @@ func TestEndAgreement(t *testing.T) {
 // beforeUpdate runs just before an agreement update.
 type flakyStore struct {
 	partners.Store
-	failCharges  bool
+	failCharges bool
 	// failCreateKind and failUpdateKind make creating or updating docs of that kind fail
 	failCreateKind, failUpdateKind string
-	beforeUpdate func(d *partners.Doc)
+	beforeUpdate                   func(d *partners.Doc)
 }
 
 func (f *flakyStore) Create(ctx context.Context, d *partners.Doc) error {
