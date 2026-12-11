@@ -14,6 +14,14 @@ import (
 func validInterval(iv Interval) bool { return iv == IntervalMonthly || iv == IntervalYearly }
 
 // validate checks an agreement's fields against its kind.
+// endOr is *end, or a date far in the future when end is nil.
+func endOr(end *Date) Date {
+	if end == nil {
+		return Date{9999, 12, 31}
+	}
+	return *end
+}
+
 func (a *Agreement) validate() error {
 	switch a.Kind {
 	case KindUnitDays:
@@ -44,6 +52,25 @@ func (a *Agreement) validate() error {
 		return invalid("unknown agreement kind %q", a.Kind)
 	}
 	return nil
+}
+
+// unitsOn is the units in force on day.
+func (a *Agreement) unitsOn(day Date) int {
+	u := a.Units
+	if len(a.UnitsHistory) > 0 {
+		u = a.UnitsHistory[0].Units
+	}
+	for _, h := range a.UnitsHistory {
+		if !day.Before(h.From) {
+			u = h.Units
+		}
+	}
+	return u
+}
+
+// metered reports whether the agreement bills from the Meter.
+func (a *Agreement) metered() bool {
+	return a.Kind == KindUnitDays || (a.Kind == KindUnitBlock && a.Overage == OverageBill)
 }
 
 func (a *Agreement) setVersion(v int) { a.Version = v }
@@ -80,8 +107,22 @@ func (b *Billing) CreateAgreement(ctx context.Context, a Agreement) (*Agreement,
 		end := *a.End
 		a.End = &end
 	}
+	if a.metered() { // two metered agreements over the same days would bill the same units twice
+		others, _, err := list[Agreement](ctx, b, kindAgreement, partners.Filter{K1: a.IssuerID, K2: a.PayerID}, nil, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range others {
+			if o.metered() && a.Start.Before(endOr(o.End)) && o.Start.Before(endOr(a.End)) {
+				return nil, invalid("it overlaps the metered agreement %s", o.ID)
+			}
+		}
+	}
 	a.ID, a.Name, a.Currency, a.Status, a.PendingUnits, a.Version = invoice.NewID("agr"), strings.TrimSpace(a.Name), prof.Currency, StatusActive, 0, 0
-	a.PeriodStart, a.PeriodEnd = Date{}, Date{}
+	a.PeriodStart, a.PeriodEnd, a.UnitsHistory = Date{}, Date{}, nil
+	if a.Kind == KindUnitBlock {
+		a.UnitsHistory = []UnitsAt{{From: a.Start, Units: a.Units}}
+	}
 	if a.inAdvance() {
 		a.PeriodStart, a.PeriodEnd = a.Start, AddIntervals(a.Start, a.Interval, 1)
 	}
@@ -166,6 +207,9 @@ func (b *Billing) ChangeUnits(ctx context.Context, id string, units int, by stri
 			if r, ok := raiseFor(a, units, today, cur.Version+1); ok {
 				a.Raises = append(a.Raises, r)
 			}
+			a.UnitsHistory = append(a.UnitsHistory, UnitsAt{From: today, Units: units})
+		} else {
+			a.UnitsHistory = []UnitsAt{{From: a.Start, Units: units}}
 		}
 		a.Units, a.PendingUnits = units, 0
 	}

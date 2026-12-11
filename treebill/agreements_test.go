@@ -107,7 +107,7 @@ func TestCreateAgreementValidatesKind(t *testing.T) {
 		t.Errorf("unit_days = %+v", got)
 	}
 	blk := base
-	blk.Kind, blk.Units, blk.UnitPrice, blk.Interval, blk.Overage, blk.DailyRate = treebill.KindUnitBlock, 10, 3000, treebill.IntervalMonthly, treebill.OverageBill, 150
+	blk.Kind, blk.Units, blk.UnitPrice, blk.Interval, blk.Overage, blk.DailyRate = treebill.KindUnitBlock, 10, 3000, treebill.IntervalMonthly, treebill.OverageBlock, 150
 	got, err = e.b.CreateAgreement(ctx, blk)
 	if err != nil {
 		t.Fatal(err)
@@ -282,11 +282,16 @@ func TestEndAgreement(t *testing.T) {
 type flakyStore struct {
 	partners.Store
 	failCharges  bool
+	// failCreateKind and failUpdateKind make creating or updating docs of that kind fail
+	failCreateKind, failUpdateKind string
 	beforeUpdate func(d *partners.Doc)
 }
 
 func (f *flakyStore) Create(ctx context.Context, d *partners.Doc) error {
 	if f.failCharges && d.Kind == "tree_charge" {
+		return errors.New("disk on fire")
+	}
+	if f.failCreateKind != "" && d.Kind == f.failCreateKind {
 		return errors.New("disk on fire")
 	}
 	return f.Store.Create(ctx, d)
@@ -295,6 +300,9 @@ func (f *flakyStore) Create(ctx context.Context, d *partners.Doc) error {
 func (f *flakyStore) Update(ctx context.Context, d *partners.Doc) error {
 	if f.beforeUpdate != nil && d.Kind == "tree_agreement" {
 		f.beforeUpdate(d)
+	}
+	if f.failUpdateKind != "" && d.Kind == f.failUpdateKind {
+		return errors.New("disk on fire")
 	}
 	return f.Store.Update(ctx, d)
 }

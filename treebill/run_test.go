@@ -642,3 +642,179 @@ func TestEndedBeforeFirstRunStillInvoicesItsPeriod(t *testing.T) {
 		t.Errorf("later run = %+v", r)
 	}
 }
+
+func TestEndedAgreementCatchesUpMissedPeriods(t *testing.T) {
+	e := newRunEnv(t, nil)
+	e.profile(t, "1")
+	ctx := context.Background()
+	a, err := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fee", Kind: treebill.KindFixed,
+		Amount: 5000, Interval: treebill.IntervalMonthly, Start: d(2027, 1, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.at(t, 2027, 1, 1, 12, 0)
+	if r := e.run(t); r.Invoices != 1 {
+		t.Fatalf("first run = %+v", r)
+	}
+	e.at(t, 2027, 4, 15, 12, 0)
+	if _, err := e.b.EndAgreement(ctx, a.ID, d(2027, 4, 15), "ops"); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t); r.Invoices != 3 || r.Periods != 3 {
+		t.Fatalf("catch-up = %+v", r)
+	}
+	list := e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"})
+	for _, day := range []string{"2027-02-01", "2027-03-01", "2027-04-01"} {
+		byRef(t, list, "treebill:period:"+a.ID+":"+day)
+	}
+	if r := e.run(t); r.Invoices != 0 || r.Periods != 0 {
+		t.Errorf("rerun = %+v", r)
+	}
+}
+
+func TestOverageUsesUnitsInForceEachDay(t *testing.T) {
+	// 12 units every day; block of 10 lowered to 8 at the Dec 11 renewal
+	e := newRunEnv(t, &fakeMeter{daily: fixed(12)})
+	ctx := context.Background()
+	e.at(t, 2026, 12, 1, 12, 0)
+	a := e.block(t, d(2026, 12, 1), treebill.IntervalMonthly, 3000, treebill.OverageBill)
+	e.run(t)
+	// monthly periods renew on the 1st, so use a fixed 10-day check below instead via raise
+	if _, err := e.b.ChangeUnits(ctx, a.ID, 8, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	e.at(t, 2027, 1, 1, 0, 5)
+	e.run(t) // December: all 31 days against 10 units (the lower applies Jan 1)
+	dec := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:1:2:2026-12:SAR")
+	if l := dec.Lines[0]; l.Quantity != 62 {
+		t.Errorf("December overage = %d, want 62", l.Quantity)
+	}
+	e.at(t, 2027, 2, 1, 0, 5)
+	e.run(t) // January: all 31 days against 8 units
+	jan := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:1:2:2027-01:SAR")
+	if l := jan.Lines[0]; l.Quantity != 124 {
+		t.Errorf("January overage = %d, want 124", l.Quantity)
+	}
+}
+
+func TestOverageSplitsAtRenewalMidMonth(t *testing.T) {
+	// a block that renews on the 11th: units lowered 10 -> 8 from Dec 11
+	e := newRunEnv(t, &fakeMeter{daily: fixed(12)})
+	ctx := context.Background()
+	e.at(t, 2026, 11, 11, 12, 0)
+	a := e.block(t, d(2026, 11, 11), treebill.IntervalMonthly, 3000, treebill.OverageBill)
+	e.run(t)
+	if _, err := e.b.ChangeUnits(ctx, a.ID, 8, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	e.at(t, 2026, 12, 11, 12, 0) // renewal applies the lower from Dec 11
+	e.run(t)
+	e.at(t, 2027, 1, 1, 0, 5)
+	e.run(t)
+	dec := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:1:2:2026-12:SAR")
+	if want := int64(10*2 + 21*4); dec.Lines[0].Quantity != want { // Dec 1-10 vs 10, Dec 11-31 vs 8
+		t.Errorf("overage = %d, want %d", dec.Lines[0].Quantity, want)
+	}
+}
+
+func TestOverageAfterRaiseUsesOldUnitsBefore(t *testing.T) {
+	e := newRunEnv(t, &fakeMeter{daily: fixed(12)})
+	ctx := context.Background()
+	e.at(t, 2026, 12, 1, 12, 0)
+	a := e.block(t, d(2026, 12, 1), treebill.IntervalMonthly, 3000, treebill.OverageBill)
+	e.at(t, 2026, 12, 15, 12, 0)
+	if _, err := e.b.ChangeUnits(ctx, a.ID, 14, "ops"); err != nil { // Dec 15 on: 14 units, no overage
+		t.Fatal(err)
+	}
+	e.at(t, 2027, 1, 1, 0, 5)
+	e.run(t)
+	dec := byRef(t, e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"}), "treebill:1:2:2026-12:SAR")
+	if want := int64(14 * 2); dec.Lines[0].Quantity != want { // Dec 1-14 vs 10
+		t.Errorf("overage = %d, want %d", dec.Lines[0].Quantity, want)
+	}
+}
+
+func TestMeteredAgreementsMayNotOverlap(t *testing.T) {
+	e := newRunEnv(t, &fakeMeter{daily: fixed(1)})
+	e.profile(t, "1")
+	ctx := context.Background()
+	mk := func(start treebill.Date, end *treebill.Date, kind treebill.Kind, ov treebill.Overage) error {
+		_, err := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "M", Kind: kind, DailyRate: 5,
+			Units: 10, UnitPrice: 100, Interval: treebill.IntervalMonthly, Overage: ov, Start: start, End: end})
+		return err
+	}
+	end := d(2026, 12, 1)
+	if err := mk(d(2026, 11, 1), &end, treebill.KindUnitDays, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := mk(d(2026, 11, 15), nil, treebill.KindUnitDays, ""); !errors.Is(err, treebill.ErrInvalid) {
+		t.Errorf("overlapping unit_days: %v", err)
+	}
+	if err := mk(d(2026, 11, 20), nil, treebill.KindUnitBlock, treebill.OverageBill); !errors.Is(err, treebill.ErrInvalid) {
+		t.Errorf("overlapping billed overage: %v", err)
+	}
+	if err := mk(d(2026, 11, 20), nil, treebill.KindUnitBlock, treebill.OverageBlock); err != nil {
+		t.Errorf("a block that never bills overage is not metered: %v", err)
+	}
+	if err := mk(end, nil, treebill.KindUnitDays, ""); err != nil { // End is exclusive
+		t.Errorf("starting on the other's End: %v", err)
+	}
+}
+
+func marked(t *testing.T, e *runEnv) []*treebill.Charge {
+	t.Helper()
+	cs, _, err := e.b.Charges(context.Background(), treebill.ChargeQuery{IssuerID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cs
+}
+
+func TestCrashAfterFinalizeBeforeChargesMarked(t *testing.T) {
+	e := newRunEnv(t, &fakeMeter{daily: fixed(4)})
+	e.unitDays(t, d(2026, 11, 1), nil)
+	e.at(t, 2026, 11, 10, 12, 0)
+	if _, err := e.b.AddCharge(context.Background(), treebill.Charge{IssuerID: "1", PayerID: "2", Description: "Setup", Amount: 2500, Ref: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	e.at(t, 2026, 12, 1, 0, 5)
+	e.fs.failUpdateKind = "tree_charge"
+	if res := e.run(t); len(res.Errors) != 1 {
+		t.Fatalf("errors = %v", res.Errors)
+	}
+	if cs := marked(t, e); cs[0].InvoiceID != "" {
+		t.Fatal("charge marked despite the failure")
+	}
+	e.fs.failUpdateKind = ""
+	if res := e.run(t); res.Invoices != 0 || len(res.Errors) != 0 {
+		t.Fatalf("recovery run = %+v", res)
+	}
+	list := e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"})
+	if len(list) != 1 || marked(t, e)[0].InvoiceID != list[0].ID {
+		t.Errorf("invoices = %d, charge = %+v", len(list), marked(t, e)[0])
+	}
+}
+
+func TestCrashAfterChargesMarkedBeforeMonthDoc(t *testing.T) {
+	e := newRunEnv(t, &fakeMeter{daily: fixed(4)})
+	e.unitDays(t, d(2026, 11, 1), nil)
+	e.at(t, 2026, 11, 10, 12, 0)
+	if _, err := e.b.AddCharge(context.Background(), treebill.Charge{IssuerID: "1", PayerID: "2", Description: "Setup", Amount: 2500, Ref: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	e.at(t, 2026, 12, 1, 0, 5)
+	e.fs.failCreateKind = "tree_month"
+	if res := e.run(t); len(res.Errors) != 1 || res.Invoices != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+	e.fs.failCreateKind = ""
+	if res := e.run(t); res.Invoices != 0 || len(res.Errors) != 0 {
+		t.Fatalf("recovery run = %+v", res)
+	}
+	if _, err := e.fs.Store.Get(context.Background(), "tree_month", "1|2|2026-11|SAR"); err != nil {
+		t.Errorf("month marker not written: %v", err)
+	}
+	if n := len(e.invoices(t, treebill.InvoiceQuery{IssuerID: "1"})); n != 1 {
+		t.Errorf("invoices = %d", n)
+	}
+}

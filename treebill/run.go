@@ -54,7 +54,7 @@ func (b *Billing) runIssuer(ctx context.Context, p *Profile, res *RunResult) {
 		return
 	}
 	for _, a := range ags {
-		if a.Status == StatusActive && len(a.Raises) > 0 {
+		if len(a.Raises) > 0 {
 			if err := b.SyncRaiseCharges(ctx, a.ID); err != nil {
 				res.fail(fmt.Errorf("treebill: raises of %s: %w", a.ID, err))
 			}
@@ -112,9 +112,8 @@ func (b *Billing) runPeriods(ctx context.Context, p *Profile, loc *time.Location
 	if !a.inAdvance() {
 		return nil
 	}
-	ended := a.Status != StatusActive
-	if ended && (a.PeriodStart.IsZero() || a.End == nil || !a.PeriodStart.Before(*a.End)) {
-		return nil
+	if a.Status != StatusActive && a.PeriodStart.IsZero() {
+		return nil // an ended agreement never opens a period
 	}
 	if a.PeriodStart.IsZero() {
 		a.PeriodStart, a.PeriodEnd = a.Start, AddIntervals(a.Start, a.Interval, 1)
@@ -124,6 +123,9 @@ func (b *Billing) runPeriods(ctx context.Context, p *Profile, loc *time.Location
 		cur.Version = a.Version
 	}
 	for !today.Before(a.PeriodStart) {
+		if a.End != nil && !a.PeriodStart.Before(*a.End) {
+			return nil // no period starts on or after End
+		}
 		_, issued, err := b.issue(ctx, a.IssuerID, a.PayerID, kindPeriod, periodRef(a), func() (*invoice.Invoice, error) { return periodInvoice(p, loc, a), nil })
 		if err != nil {
 			return err
@@ -132,7 +134,7 @@ func (b *Billing) runPeriods(ctx context.Context, p *Profile, loc *time.Location
 			res.Invoices++
 		}
 		next := a.PeriodEnd
-		if ended || today.Before(next) || (a.End != nil && !next.Before(*a.End)) {
+		if today.Before(next) || (a.End != nil && !next.Before(*a.End)) {
 			return nil
 		}
 		keep := a.Raises[:0:0]
@@ -148,6 +150,7 @@ func (b *Billing) runPeriods(ctx context.Context, p *Profile, loc *time.Location
 		a.Raises = keep
 		if a.PendingUnits > 0 {
 			a.Units, a.PendingUnits = a.PendingUnits, 0
+			a.UnitsHistory = append(a.UnitsHistory, UnitsAt{From: next, Units: a.Units})
 		}
 		n := periodIndex(a, a.PeriodStart)
 		a.PeriodStart, a.PeriodEnd = next, AddIntervals(a.Start, a.Interval, n+2)
@@ -291,6 +294,8 @@ func (b *Billing) runMonth(ctx context.Context, p *Profile, loc *time.Location, 
 		if inv.Status == invoice.Draft {
 			return nil
 		}
+		// A voided monthly invoice cancels its charges: they stay marked as
+		// invoiced and are not billed again.
 		marked, err := b.markCharges(ctx, inv)
 		if err != nil {
 			return err
@@ -335,9 +340,9 @@ func (b *Billing) monthInvoice(ctx context.Context, p *Profile, loc *time.Locati
 			return nil, fmt.Errorf("treebill: the meter returned %d days for %d", len(counts), hi.Sub(lo))
 		}
 		var qty int64
-		for _, n := range counts {
-			if a.Kind == KindUnitBlock {
-				qty += int64(max(n-a.Units, 0))
+		for i, n := range counts {
+			if a.Kind == KindUnitBlock { // above the units in force that day
+				qty += int64(max(n-a.unitsOn(lo.AddDays(i)), 0))
 			} else {
 				qty += int64(n)
 			}
