@@ -21,7 +21,6 @@ import (
 	"github.com/golaravel/gofilament/pkg/forms"
 	"github.com/golaravel/gofilament/pkg/infolists"
 	"github.com/golaravel/gofilament/pkg/tables"
-	"github.com/golaravel/gofilament/pkg/widgets"
 	gcontext "github.com/golaravel/golaravel/pkg/context"
 	"github.com/golaravel/golaravel/pkg/invoice"
 	"github.com/golaravel/golaravel/pkg/payment"
@@ -77,7 +76,6 @@ func TreeBilling(p *filament.Panel, b *treebill.Billing, o TreeBillingOptions) T
 	r := TreeBillingResources{Profile: u.profile(), Agreements: u.agreements(), Charges: u.charges(), Issued: u.issued(),
 		Bills: u.bills(), Usage: u.usage()}
 	p.Resource(r.Profile).Resource(r.Agreements).Resource(r.Charges).Resource(r.Issued).Resource(r.Bills).Resource(r.Usage)
-	p.Widgets(u.usageChart())
 	return r
 }
 
@@ -1541,26 +1539,4 @@ func (u *treeUI) usage() *filament.BaseResource[*TreeUsageRow] {
 		return nil, errTreeNotFound
 	})
 	return res
-}
-
-// usageChart is the bar chart of the same 60 days.
-func (u *treeUI) usageChart() *widgets.ChartWidget {
-	return widgets.NewChartWidget("Usage, last 60 days", widgets.ChartTypeBar).WidgetID("tree-billing-usage").
-		Description("Unit-days of your accounts and everything below them.").
-		Data(func(ctx *filament.Context) widgets.ChartData {
-			t, ok := u.tenant(ctx)
-			if !ok {
-				return widgets.ChartData{}
-			}
-			rows, err := u.usageDays(ctx.GoContext(), t)
-			if err != nil {
-				return widgets.ChartData{}
-			}
-			d := widgets.ChartData{Datasets: []widgets.ChartDataset{{Label: "Unit-days"}}}
-			for _, r := range rows {
-				d.Labels = append(d.Labels, r.Date)
-				d.Datasets[0].Data = append(d.Datasets[0].Data, float64(r.Units))
-			}
-			return d
-		})
 }
