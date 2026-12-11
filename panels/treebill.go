@@ -232,11 +232,30 @@ func tbDate(field string, v any) (treebill.Date, error) {
 }
 
 // tbOver refuses an amount above what is due, in words the user knows.
-func tbOver(field string, amount, due int64, currency string) error {
+func tbOver(t func(string) string, field string, amount, due int64, currency string) error {
 	if amount > due {
-		return tbField(field, "that is more than the "+tbMoneyText(due, currency)+" due")
+		return tbField(field, fmt.Sprintf(t("that is more than the %s due"), tbMoneyText(due, currency)))
 	}
 	return nil
+}
+
+// tbTrans is the request's translator for a sentence's format string, found
+// from a Go context; without a request it returns the key (English). Every
+// sentence built from parts is translated whole, as a format key, and then
+// filled in with fmt.Sprintf, so a translation can order the parts as its
+// language needs.
+func tbTrans(ctx context.Context) func(string) string { return tbTransC(filament.FromContext(ctx)) }
+
+func tbTransC(c *filament.Context) func(string) string {
+	return func(key string) string {
+		if c == nil {
+			return key
+		}
+		if v := c.Trans(key); v != "" {
+			return v
+		}
+		return key
+	}
 }
 
 func tbMoneyText(n int64, cur string) string { return payment.FormatMoney(n, cur) }
@@ -381,7 +400,7 @@ type TreeProfileRow struct {
 	Preview          string `json:"preview"`
 }
 
-func treeProfilePreview(p *treebill.Profile) string {
+func treeProfilePreview(t func(string) string, p *treebill.Profile) string {
 	var lines []string
 	add := func(s string) {
 		if s = strings.TrimSpace(s); s != "" {
@@ -392,17 +411,17 @@ func treeProfilePreview(p *treebill.Profile) string {
 	add(p.Address)
 	add(p.Country)
 	if p.VATNumber != "" {
-		add("VAT number: " + p.VATNumber)
+		add(fmt.Sprintf(t("VAT number: %s"), p.VATNumber))
 	}
 	for _, f := range []struct{ l, v string }{{"Bank", p.Bank.Bank}, {"Account name", p.Bank.AccountName}, {"IBAN", p.Bank.IBAN}, {"SWIFT", p.Bank.SWIFT}} {
 		if f.v != "" {
-			add(f.l + ": " + f.v)
+			add(fmt.Sprintf(t("%s: %s"), t(f.l), f.v))
 		}
 	}
 	return strings.Join(lines, "\n")
 }
 
-func treeProfileRow(tenant string, p *treebill.Profile) *TreeProfileRow {
+func treeProfileRow(t func(string) string, tenant string, p *treebill.Profile) *TreeProfileRow {
 	if p == nil {
 		p = &treebill.Profile{TenantID: tenant, TimeZone: "UTC", PaymentTermsDays: 14, Rules: treebill.Rules{WarnDays: 1, BlockDays: 14, SuspendDays: 30}}
 	}
@@ -410,18 +429,18 @@ func treeProfileRow(tenant string, p *treebill.Profile) *TreeProfileRow {
 		VATRatePct: strings.TrimSuffix(pctText(p.VATRate), "%"), TimeZone: p.TimeZone, InvoicePrefix: p.InvoicePrefix,
 		PaymentTermsDays: p.PaymentTermsDays, BankName: p.Bank.Bank, BankAccountName: p.Bank.AccountName, BankIBAN: p.Bank.IBAN,
 		BankSWIFT: p.Bank.SWIFT, WarnDays: p.Rules.WarnDays, BlockDays: p.Rules.BlockDays, SuspendDays: p.Rules.SuspendDays,
-		Preview: treeProfilePreview(p)}
+		Preview: treeProfilePreview(t, p)}
 }
 
 func (u *treeUI) profileRow(ctx context.Context, tenant string) (*TreeProfileRow, error) {
 	p, err := u.b.Profile(ctx, tenant)
 	if errors.Is(err, treebill.ErrNoProfile) {
-		return treeProfileRow(tenant, nil), nil
+		return treeProfileRow(tbTrans(ctx), tenant, nil), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return treeProfileRow(tenant, p), nil
+	return treeProfileRow(tbTrans(ctx), tenant, p), nil
 }
 
 func (u *treeUI) profile() *filament.BaseResource[*TreeProfileRow] {
@@ -578,28 +597,39 @@ type TreeAgreementRow struct {
 
 var treeKindLabels = map[string]string{"unit_days": "Per unit-day", "unit_block": "Block of units", "fixed": "Fixed fee"}
 
-func treeTerms(a *treebill.Agreement) string {
+// treeTerms says an agreement's terms in one sentence, each part a whole
+// translatable format.
+func treeTerms(t func(string) string, a *treebill.Agreement) string {
 	m := func(n int64) string { return tbMoneyText(n, a.Currency) }
+	interval := func() string {
+		switch a.Interval {
+		case treebill.IntervalMonthly:
+			return t("monthly")
+		case treebill.IntervalYearly:
+			return t("yearly")
+		}
+		return string(a.Interval)
+	}
 	switch a.Kind {
 	case treebill.KindUnitDays:
-		return m(a.DailyRate) + " per unit-day"
+		return fmt.Sprintf(t("%s per unit-day"), m(a.DailyRate))
 	case treebill.KindUnitBlock:
-		s := fmt.Sprintf("%d units at %s per unit, %s", a.Units, m(a.UnitPrice), a.Interval)
+		s := fmt.Sprintf(t("%d units at %s per unit, %s"), a.Units, m(a.UnitPrice), interval())
 		if a.PendingUnits > 0 {
-			s += fmt.Sprintf("; %d from the next period", a.PendingUnits)
+			s += fmt.Sprintf(t("; %d from the next period"), a.PendingUnits)
 		}
 		if a.Overage == treebill.OverageBill {
-			return s + "; extra units " + m(a.DailyRate) + " per unit-day"
+			return s + fmt.Sprintf(t("; extra units %s per unit-day"), m(a.DailyRate))
 		}
-		return s + "; no extra units"
+		return s + t("; no extra units")
 	case treebill.KindFixed:
-		return m(a.Amount) + " " + string(a.Interval)
+		return fmt.Sprintf(t("%s, %s"), m(a.Amount), interval())
 	}
 	return ""
 }
 
-func (u *treeUI) agreementRow(name func(string) string, tenant string, issuerCan bool, a *treebill.Agreement) *TreeAgreementRow {
-	r := &TreeAgreementRow{ID: a.ID, Name: a.Name, Kind: string(a.Kind), Terms: treeTerms(a), Status: a.Status, Start: a.Start.String(),
+func (u *treeUI) agreementRow(t func(string) string, name func(string) string, tenant string, issuerCan bool, a *treebill.Agreement) *TreeAgreementRow {
+	r := &TreeAgreementRow{ID: a.ID, Name: a.Name, Kind: string(a.Kind), Terms: treeTerms(t, a), Status: a.Status, Start: a.Start.String(),
 		Units: a.Units, PendingUnits: a.PendingUnits}
 	if a.End != nil {
 		r.End = a.End.String()
@@ -769,7 +799,7 @@ func (u *treeUI) agreements() *filament.BaseResource[*TreeAgreementRow] {
 				return nil, 0, err
 			}
 			for _, a := range ags {
-				rows = append(rows, u.agreementRow(name, t, issue, a))
+				rows = append(rows, u.agreementRow(tbTransC(ctx), name, t, issue, a))
 			}
 		}
 		if filters["role"] != "issuer" {
@@ -778,7 +808,7 @@ func (u *treeUI) agreements() *filament.BaseResource[*TreeAgreementRow] {
 				return nil, 0, err
 			}
 			for _, a := range ags {
-				rows = append(rows, u.agreementRow(name, t, issue, a))
+				rows = append(rows, u.agreementRow(tbTransC(ctx), name, t, issue, a))
 			}
 		}
 		return treePage(rows, page, perPage), len(rows), nil
@@ -792,7 +822,7 @@ func (u *treeUI) agreements() *filament.BaseResource[*TreeAgreementRow] {
 		if err != nil {
 			return nil, err
 		}
-		return u.agreementRow(u.namer(ctx.GoContext()), t, u.canIssue(ctx), a), nil
+		return u.agreementRow(tbTransC(ctx), u.namer(ctx.GoContext()), t, u.canIssue(ctx), a), nil
 	})
 	res.OnCreate(func(ctx *filament.Context, data map[string]any) error {
 		t, ok := u.tenant(ctx)
@@ -1131,7 +1161,7 @@ func (u *treeUI) issued() *filament.BaseResource[*TreeInvoiceRow] {
 						if err != nil {
 							return err
 						}
-						if err := tbOver("amount", amount, inv.AmountDue, inv.Currency); err != nil {
+						if err := tbOver(tbTrans(ctx), "amount", amount, inv.AmountDue, inv.Currency); err != nil {
 							return err
 						}
 						_, err = u.b.AcceptProof(ctx, ps[0].ID, amount, actor(ctx))
@@ -1167,7 +1197,7 @@ func (u *treeUI) issued() *filament.BaseResource[*TreeInvoiceRow] {
 					if err != nil {
 						return err
 					}
-					if err := tbOver("amount", amount, inv.AmountDue, inv.Currency); err != nil {
+					if err := tbOver(tbTrans(ctx), "amount", amount, inv.AmountDue, inv.Currency); err != nil {
 						return err
 					}
 					_, err = u.b.RecordPayment(ctx, inv.ID, tenant, amount, str(data["reference"]), actor(ctx))
@@ -1262,7 +1292,7 @@ type TreeBillRow struct {
 
 var treeProofLabels = map[string]string{treebill.ProofPending: "Waiting for review", treebill.ProofAccepted: "Accepted", treebill.ProofRejected: "Rejected"}
 
-func (u *treeUI) billRow(name func(string) string, inv *invoice.Invoice, proofs []*treebill.Proof, today treebill.Date) *TreeBillRow {
+func (u *treeUI) billRow(tr func(string) string, name func(string) string, inv *invoice.Invoice, proofs []*treebill.Proof, today treebill.Date) *TreeBillRow {
 	r := &TreeBillRow{ID: inv.ID, Number: inv.Number, Issuer: name(strings.TrimPrefix(inv.IssuerID, "iss_tree_")),
 		TotalText: tbMoneyText(inv.Total, inv.Currency), DueText: tbMoneyText(inv.AmountDue, inv.Currency), Status: string(inv.Status),
 		DaysOverdue: u.overdue(inv, today), PDFLink: TreeBillingLink(u.o, "invoice", inv.ID)}
@@ -1272,7 +1302,7 @@ func (u *treeUI) billRow(name func(string) string, inv *invoice.Invoice, proofs 
 	var parts []string
 	for i := len(proofs) - 1; i >= 0; i-- {
 		p := proofs[i]
-		s := tbMoneyText(p.Amount, inv.Currency) + ": " + treeProofLabels[p.Status]
+		s := fmt.Sprintf(tr("%s: %s"), tbMoneyText(p.Amount, inv.Currency), tr(treeProofLabels[p.Status]))
 		if p.Status == treebill.ProofRejected && p.Reason != "" {
 			s += " (" + p.Reason + ")"
 		}
@@ -1358,7 +1388,7 @@ func (u *treeUI) bills() *filament.BaseResource[*TreeBillRow] {
 		name, today := u.namer(c), u.b.Today(time.UTC)
 		rows := make([]*TreeBillRow, 0, len(mine))
 		for _, inv := range mine {
-			rows = append(rows, u.billRow(name, inv, proofs[inv.ID], today))
+			rows = append(rows, u.billRow(tbTransC(ctx), name, inv, proofs[inv.ID], today))
 		}
 		return rows, n, nil
 	})
@@ -1376,7 +1406,7 @@ func (u *treeUI) bills() *filament.BaseResource[*TreeBillRow] {
 		if err != nil {
 			return nil, err
 		}
-		return u.billRow(u.namer(c), inv, proofs[id], u.b.Today(time.UTC)), nil
+		return u.billRow(tbTrans(c), u.namer(c), inv, proofs[id], u.b.Today(time.UTC)), nil
 	})
 	res.OnCreate(func(ctx *filament.Context, data map[string]any) error {
 		t, ok := u.tenant(ctx)
@@ -1392,7 +1422,7 @@ func (u *treeUI) bills() *filament.BaseResource[*TreeBillRow] {
 		if err != nil {
 			return err
 		}
-		if err := tbOver("amount", amount, inv.AmountDue, inv.Currency); err != nil {
+		if err := tbOver(tbTransC(ctx), "amount", amount, inv.AmountDue, inv.Currency); err != nil {
 			return err
 		}
 		file := firstFile(data["proof_file"])
@@ -1446,7 +1476,7 @@ func (u *treeUI) openBillOptions(ctx context.Context) []forms.Option {
 	var out []forms.Option
 	for _, inv := range list {
 		if strings.HasPrefix(inv.IssuerID, "iss_tree_") && inv.Customer.ID == t {
-			out = append(out, forms.Option{Value: inv.ID, Label: inv.Number + " · " + tbMoneyText(inv.AmountDue, inv.Currency) + " due"})
+			out = append(out, forms.Option{Value: inv.ID, Label: fmt.Sprintf(tbTrans(ctx)("%s · %s due"), inv.Number, tbMoneyText(inv.AmountDue, inv.Currency))})
 		}
 	}
 	return out

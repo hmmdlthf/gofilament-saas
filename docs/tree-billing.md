@@ -179,4 +179,13 @@ given out for rows of the user's own tenant. Without a `LinkKey` the download ac
 ### Translations
 
 Labels are plain English strings, like the other panels; the host app translates them (for example with its
-translations map).
+translations map). Sentences built from parts are translated whole: the screens look up a **format string** through
+the request's translator (`ctx.Trans`) and fill it with `fmt.Sprintf`, so a translation can order the parts. Add these
+keys, keeping the verbs (`%s`, `%d`) in the order the source gives them:
+
+- `%s per unit-day`, `%d units at %s per unit, %s`, `monthly`, `yearly`, `; %d from the next period`,
+  `; extra units %s per unit-day`, `; no extra units`, `%s, %s` (an agreement's Terms)
+- `that is more than the %s due` (an amount above what is due)
+- `%s · %s due` (an open bill in the proof form), `%s: %s` (a proof in Bills), `VAT number: %s` (the profile preview)
+
+A key with no translation is shown as written.
