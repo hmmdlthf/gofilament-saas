@@ -273,7 +273,7 @@ func (o TreeBillingOptions) prefix() string {
 
 func treeSign(key []byte, kind, id string, exp int64) string {
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte(kind + "|" + id + "|" + strconv.FormatInt(exp, 10)))
+	m.Write([]byte("treebill|" + kind + "|" + id + "|" + strconv.FormatInt(exp, 10)))
 	return hex.EncodeToString(m.Sum(nil))
 }
 
@@ -323,7 +323,9 @@ func TreeBillingRoutes(r router.RouteRegistrar, b *treebill.Billing, o TreeBilli
 		if err := b.InvoicePDF(ctx, id, &buf); errors.Is(err, invoice.ErrNoPDF) {
 			buf.Reset()
 			ct, ext = "text/html; charset=utf-8", ".html"
-			err = b.InvoiceHTML(ctx, id, &buf)
+			if err := b.InvoiceHTML(ctx, id, &buf); err != nil {
+				return gone(c)
+			}
 		} else if err != nil {
 			return gone(c)
 		}
@@ -331,6 +333,7 @@ func TreeBillingRoutes(r router.RouteRegistrar, b *treebill.Billing, o TreeBilli
 		h.Set("Content-Type", ct)
 		h.Set("Cache-Control", "private, no-store")
 		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Security-Policy", "sandbox")
 		h.Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s%s"`, safeDownloadName(inv.Number, inv.ID), ext))
 		_, _ = c.Response.Write(buf.Bytes())
 		return nil
@@ -760,7 +763,7 @@ func (u *treeUI) agreements() *filament.BaseResource[*TreeAgreementRow] {
 				forms.TextInput("name").Label("Name").Required(),
 				help(forms.Select("kind").Label("Billing").Required().Options(treeKindLabels),
 					"Per unit-day bills what is used each day; a block bills a number of units in advance; a fixed fee bills one amount in advance."),
-				help(forms.DatePicker("start").Label("Starts"), "Blank: today."),
+				help(forms.DatePicker("start").Label("Starts"), "Blank: today. No earlier than the first day of this month."),
 				help(forms.DatePicker("end").Label("Ends"), "Blank: runs until you end it."),
 			),
 			forms.Section("Prices").Description("Amounts in your billing currency, e.g. 150.00.").Columns(2).Schema(
@@ -1044,16 +1047,36 @@ type TreeInvoiceRow struct {
 	canAct      bool
 }
 
-func (u *treeUI) overdue(inv *invoice.Invoice, today treebill.Date) int {
+// zones returns the time zone of an issuer (Billing.ZoneFor, else UTC),
+// remembered for the one request.
+func (u *treeUI) zones(ctx context.Context) func(issuer string) *time.Location {
+	seen := map[string]*time.Location{}
+	return func(issuer string) *time.Location {
+		if loc, ok := seen[issuer]; ok {
+			return loc
+		}
+		loc, err := u.b.ZoneFor(ctx, issuer)
+		if err != nil || loc == nil {
+			loc = time.UTC
+		}
+		seen[issuer] = loc
+		return loc
+	}
+}
+
+// overdue is the days inv is past its due date, today and the due date both
+// taken in the zone of the invoice's issuer, as standing counts them.
+func (u *treeUI) overdue(inv *invoice.Invoice, zone func(string) *time.Location) int {
 	if inv.Status != invoice.Open || inv.DueAt.IsZero() {
 		return 0
 	}
-	return max(today.Sub(treebill.DateOf(inv.DueAt.In(time.UTC))), 0)
+	loc := zone(strings.TrimPrefix(inv.IssuerID, "iss_tree_"))
+	return max(u.b.Today(loc).Sub(treebill.DateOf(inv.DueAt.In(loc))), 0)
 }
 
-func (u *treeUI) issuedRow(name func(string) string, inv *invoice.Invoice, pending []*treebill.Proof, canAct bool, today treebill.Date) *TreeInvoiceRow {
+func (u *treeUI) issuedRow(name func(string) string, inv *invoice.Invoice, pending []*treebill.Proof, canAct bool, zone func(string) *time.Location) *TreeInvoiceRow {
 	r := &TreeInvoiceRow{ID: inv.ID, Number: inv.Number, Payer: name(inv.Customer.ID), TotalText: tbMoneyText(inv.Total, inv.Currency),
-		DueText: tbMoneyText(inv.AmountDue, inv.Currency), Status: string(inv.Status), DaysOverdue: u.overdue(inv, today), pending: len(pending),
+		DueText: tbMoneyText(inv.AmountDue, inv.Currency), Status: string(inv.Status), DaysOverdue: u.overdue(inv, zone), pending: len(pending),
 		amountDue: inv.AmountDue, currency: inv.Currency, canAct: canAct && inv.Status == invoice.Open,
 		PDFLink: TreeBillingLink(u.o, "invoice", inv.ID)}
 	if !inv.DueAt.IsZero() {
@@ -1220,13 +1243,6 @@ func (u *treeUI) issued() *filament.BaseResource[*TreeInvoiceRow] {
 			infolists.TextEntry("proof_badge").Label("Proof"),
 		))
 	})
-	todayFor := func(ctx context.Context, tenant string) treebill.Date {
-		loc, err := u.b.ZoneFor(ctx, tenant)
-		if err != nil {
-			loc = time.UTC
-		}
-		return u.b.Today(loc)
-	}
 	res.OnList(func(ctx *filament.Context, _, _, _ string, page, perPage int, filters map[string]string) ([]*TreeInvoiceRow, int, error) {
 		t, ok := u.tenant(ctx)
 		if !ok || !u.canIssue(ctx) {
@@ -1245,11 +1261,11 @@ func (u *treeUI) issued() *filament.BaseResource[*TreeInvoiceRow] {
 		if err != nil {
 			return nil, 0, err
 		}
-		name, today := u.namer(c), todayFor(c, t)
+		name, zone := u.namer(c), u.zones(c)
 		rows := make([]*TreeInvoiceRow, 0, len(list))
 		for _, inv := range list {
 			if inv.Status != invoice.Draft {
-				rows = append(rows, u.issuedRow(name, inv, pend[inv.ID], true, today))
+				rows = append(rows, u.issuedRow(name, inv, pend[inv.ID], true, zone))
 			}
 		}
 		return rows, n, nil
@@ -1264,7 +1280,7 @@ func (u *treeUI) issued() *filament.BaseResource[*TreeInvoiceRow] {
 		if err != nil {
 			return nil, err
 		}
-		return u.issuedRow(u.namer(c), inv, pend[id], true, todayFor(c, t)), nil
+		return u.issuedRow(u.namer(c), inv, pend[id], true, u.zones(c)), nil
 	})
 	return res
 }
@@ -1292,10 +1308,10 @@ type TreeBillRow struct {
 
 var treeProofLabels = map[string]string{treebill.ProofPending: "Waiting for review", treebill.ProofAccepted: "Accepted", treebill.ProofRejected: "Rejected"}
 
-func (u *treeUI) billRow(tr func(string) string, name func(string) string, inv *invoice.Invoice, proofs []*treebill.Proof, today treebill.Date) *TreeBillRow {
+func (u *treeUI) billRow(tr func(string) string, name func(string) string, inv *invoice.Invoice, proofs []*treebill.Proof, zone func(string) *time.Location) *TreeBillRow {
 	r := &TreeBillRow{ID: inv.ID, Number: inv.Number, Issuer: name(strings.TrimPrefix(inv.IssuerID, "iss_tree_")),
 		TotalText: tbMoneyText(inv.Total, inv.Currency), DueText: tbMoneyText(inv.AmountDue, inv.Currency), Status: string(inv.Status),
-		DaysOverdue: u.overdue(inv, today), PDFLink: TreeBillingLink(u.o, "invoice", inv.ID)}
+		DaysOverdue: u.overdue(inv, zone), PDFLink: TreeBillingLink(u.o, "invoice", inv.ID)}
 	if !inv.DueAt.IsZero() {
 		r.Due = inv.DueAt.Format(timeLayout)
 	}
@@ -1385,10 +1401,10 @@ func (u *treeUI) bills() *filament.BaseResource[*TreeBillRow] {
 		if err != nil {
 			return nil, 0, err
 		}
-		name, today := u.namer(c), u.b.Today(time.UTC)
+		name, zone := u.namer(c), u.zones(c)
 		rows := make([]*TreeBillRow, 0, len(mine))
 		for _, inv := range mine {
-			rows = append(rows, u.billRow(tbTransC(ctx), name, inv, proofs[inv.ID], today))
+			rows = append(rows, u.billRow(tbTransC(ctx), name, inv, proofs[inv.ID], zone))
 		}
 		return rows, n, nil
 	})
@@ -1406,7 +1422,7 @@ func (u *treeUI) bills() *filament.BaseResource[*TreeBillRow] {
 		if err != nil {
 			return nil, err
 		}
-		return u.billRow(tbTrans(c), u.namer(c), inv, proofs[id], u.b.Today(time.UTC)), nil
+		return u.billRow(tbTrans(c), u.namer(c), inv, proofs[id], u.zones(c)), nil
 	})
 	res.OnCreate(func(ctx *filament.Context, data map[string]any) error {
 		t, ok := u.tenant(ctx)

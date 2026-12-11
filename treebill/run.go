@@ -23,6 +23,8 @@ const kindMonth = "tree_month"
 type RunResult struct {
 	Invoices, Periods int
 	Errors            []error
+	// Skipped is true when another run held the lease, so this one did nothing.
+	Skipped bool
 }
 
 func (r *RunResult) fail(err error) { r.Errors = append(r.Errors, err) }
@@ -31,11 +33,27 @@ func (r *RunResult) fail(err error) { r.Errors = append(r.Errors, err) }
 // it raises pending charges, issues monthly invoices for each finished month
 // not yet closed, opens and invoices in-advance periods, and ends agreements
 // whose date has passed. It is safe to call at any time and any number of
-// times; every invoice has a Ref that makes it happen once. A problem with
-// one issuer, payer or agreement is in RunResult.Errors and does not stop
-// the others.
+// times, from any number of processes: a run holds a lease (30 minutes) while
+// it works, and a run that finds the lease held does nothing and returns
+// Skipped. A holder that dies keeps the lease until it expires. A problem
+// with one issuer, payer or agreement is in RunResult.Errors and does not
+// stop the others.
 func (b *Billing) RunDue(ctx context.Context) (RunResult, error) {
 	var res RunResult
+	owner, ok, err := b.takeLease(ctx)
+	if err != nil {
+		return res, err
+	}
+	if !ok {
+		b.log.InfoContext(ctx, "treebill: run skipped: another run holds the lease")
+		res.Skipped = true
+		return res, nil
+	}
+	defer func() {
+		if err := b.releaseLease(context.WithoutCancel(ctx), owner); err != nil {
+			b.log.ErrorContext(ctx, "treebill: releasing the run lease", "err", err)
+		}
+	}()
 	profiles, _, err := list[Profile](ctx, b, kindProfile, partners.Filter{}, nil, 0, 0)
 	if err != nil {
 		return res, err
@@ -61,8 +79,9 @@ func (b *Billing) runIssuer(ctx context.Context, p *Profile, res *RunResult) {
 			}
 		}
 	}
-	// Months first: an overage month is billed against the units it ran
-	// under, before a renewal on the 1st applies a lower.
+	// Months first, then periods. The order does not change what overage
+	// costs: overage is priced each day against the units in force that day
+	// (UnitsHistory), which a renewal applying a lower only extends.
 	b.runMonthly(ctx, p, loc, today, ags, res)
 	for _, a := range ags {
 		if a.inAdvance() { // an ended agreement still gets its current period invoiced, but never rolls

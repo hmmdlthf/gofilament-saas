@@ -249,7 +249,7 @@ func (e *stEnv) block(t *testing.T, payer string, units int, ov treebill.Overage
 	if ov == treebill.OverageBill {
 		a.DailyRate = 5
 	}
-	got, err := e.b.CreateAgreement(context.Background(), a)
+	got, err := e.createAgreement(context.Background(), a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestCanActivateOwnBlocksFirst(t *testing.T) {
 func TestCanActivateNilMeterWithBlockIsAnError(t *testing.T) {
 	e := newEnv(t) // no Meter
 	e.profile(t, "1")
-	if _, err := e.b.CreateAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Kind: treebill.KindUnitBlock,
+	if _, err := e.createAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Kind: treebill.KindUnitBlock,
 		Units: 5, UnitPrice: 1, Interval: treebill.IntervalMonthly, Overage: treebill.OverageBlock}); err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +537,8 @@ func TestCanMoveAppliesStanding(t *testing.T) {
 	e.owe(t, "1", "2", d(2026, 11, 1)) // 2 suspended
 	e.setNow(2026, 12, 11)
 	var ae *treebill.ActivationError
-	if err := e.b.CanMove(context.Background(), "4", "5", 1); !errors.As(err, &ae) || ae.Reason != "standing" || ae.Account != "2" {
+	// into 2's subtree from outside it (6 is under 1): refused
+	if err := e.b.CanMove(context.Background(), "6", "4", 1); !errors.As(err, &ae) || ae.Reason != "standing" || ae.Account != "2" {
 		t.Fatalf("err = %#v", err)
 	}
 }

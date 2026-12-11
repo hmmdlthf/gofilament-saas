@@ -22,7 +22,7 @@ b, err := treebill.New(treebill.Options{
     BeforeFinalize: func(ctx context.Context, inv *invoice.Invoice) error { return nil },
 })
 
-// once a day (or hourly), from ONE process:
+// once a day (or hourly); overlapping runs skip (see Overlapping runs):
 res, err := b.RunDue(ctx)
 ```
 
@@ -50,16 +50,20 @@ type Meter interface {
 }
 ```
 
-`DailyUnits` must return exactly `to - from` values; any other length fails that invoice. A `Meter` is only
+Which units count is the host's choice (for example only units on end-customer accounts, not ones parked on a
+reseller). `DailyUnits` must return exactly `to - from` values; any other length fails that invoice. A `Meter` is only
 needed for agreements that bill from usage (`unit_days`, and a block with `OverageBill`) and for blocks that
 refuse overage. Without one those fail with `ErrInvalid` and the rest of the run goes on.
 
-## The single scheduler rule
+## Overlapping runs
 
-**`RunDue` assumes a single scheduler process.** Every invoice has a `Ref`, so running it twice (or two
-processes racing) does not issue a second invoice for the same period, but nothing locks the run: two processes at
-once can both work on the same draft and report errors for each other. Run it from one place (one cron
-job, one leader). It is safe to call at any time and as often as you like.
+`RunDue` takes a **lease** before it works: one record in the store (kind `tree_lease`), created atomically or
+taken over at its version, holding an owner and an expiry 30 minutes ahead. A run that finds the lease held and not
+expired does nothing and returns `RunResult{Skipped: true}` (and logs it). The lease is released when the run ends.
+So overlapping processes (two cron hosts, a manual run during the scheduled one) are safe: only one bills. The cost
+is that a holder that crashes keeps the lease until it expires, which delays the next run by up to 30 minutes; the
+next run after that takes the expired lease over. Every invoice also has a `Ref`, so a run repeated later does not
+issue a second invoice for the same period. Call it at any time and as often as you like.
 
 ## Agreements
 
@@ -95,6 +99,11 @@ whole month.
 A voided monthly invoice **cancels its charges**: they stay marked as invoiced and are not billed again. To bill
 them again, add a new charge.
 
+### No back-issuing
+
+An agreement's `Start` may not be before the first day of the issuer's current month, in the issuer's time zone:
+`CreateAgreement` refuses an older one with `ErrInvalid`. An amount for an earlier time is a one-off charge.
+
 ### Metered overlap
 
 Two metered agreements (`unit_days`, or a block with `OverageBill`) of the same issuer and payer may not overlap in
@@ -120,7 +129,11 @@ and the issuer's `Rules` (warn, block and suspend days):
   than the full amount does not.
 - `EventStandingChanged` fires when a level changes; `RunDue` also refreshes every payer. Your app decides what a
   level means (block sign-ins, refuse new units). `CanActivate(ctx, tenant, add)` checks standing and blocks that
-  refuse overage and returns an `*ActivationError` (`standing` or `block_full`).
+  refuse overage and returns an `*ActivationError` (`standing` or `block_full`). `CanMove(ctx, from, to, n)` is the
+  check for moving active units: a standing caused by `from` or one of its ancestors does not refuse (the units are
+  already under that account), and only the blocks the units newly enter count.
+- `HasOpenBilling(ctx, tenant)` is true while the tenant has an active agreement (as issuer or payer) or an open
+  treebill invoice (issued or owed). Hosts use it to refuse deleting such an account.
 
 ## Payment proofs
 
@@ -169,12 +182,16 @@ Rules the screens enforce on the server, whatever the request says:
 - Agreements and charges are only created for accounts `Children` returns for the tenant.
 - Every row action reloads the record and re-checks its issuer or payer against `TenantOf`; ids in the request are never trusted.
 - A nil permission function denies.
+- Days overdue (Issued and Bills) count today and the due date in the issuer's time zone (`Billing.ZoneFor` of the
+  invoice's issuer), as standing does.
 - Usage days use the time zone of the nearest billing profile: the tenant's own, then its ancestors' (`Billing.ZoneFor`), else UTC.
 - Money is shown with the invoice currency and two decimals, and typed in major units (`150.00` is 15000).
 
 `TreeBillingRoutes` mounts `GET <RoutePrefix>/invoice` (the PDF, or the printable page when the invoice manager has
 no PDF renderer) and `GET <RoutePrefix>/proof`. Links are signed with `LinkKey`, expire after an hour and are only
-given out for rows of the user's own tenant. Without a `LinkKey` the download actions are hidden.
+given out for rows of the user's own tenant. The signature covers `treebill|<kind>|<id>|<exp>`. Both downloads are
+served with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`; an invoice that cannot be
+rendered answers 404. Without a `LinkKey` the download actions are hidden.
 
 ### Translations
 

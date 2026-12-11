@@ -133,3 +133,32 @@ func (b *Billing) markCharges(ctx context.Context, inv *invoice.Invoice) (map[st
 	}
 	return done, nil
 }
+
+// HasOpenBilling reports whether tenant is in open billing: an active
+// agreement where it is the issuer or the payer, or an open (finalized,
+// unpaid, not void) treebill invoice it issued or owes. An account in open
+// billing should not be deleted.
+func (b *Billing) HasOpenBilling(ctx context.Context, tenant string) (bool, error) {
+	for _, f := range []partners.Filter{{K1: tenant, K3: StatusActive}, {K2: tenant, K3: StatusActive}} {
+		f.PerPage = 1
+		docs, _, err := b.store.Find(ctx, kindAgreement, f)
+		if err != nil {
+			return false, err
+		}
+		if len(docs) > 0 {
+			return true, nil
+		}
+	}
+	for _, q := range []invoice.Query{{IssuerID: issuerID(tenant), Status: invoice.Open}, {CustomerID: tenant, Status: invoice.Open}} {
+		invs, _, err := b.invoices.Invoices(ctx, q)
+		if err != nil {
+			return false, err
+		}
+		for _, inv := range invs {
+			if invoiceRelevant(inv) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

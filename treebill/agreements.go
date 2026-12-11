@@ -84,8 +84,9 @@ func (a *Agreement) doc(version int, created time.Time) partners.Doc {
 }
 
 // CreateAgreement opens an agreement of the issuer with its child. The
-// currency is the issuer profile's. In-advance kinds (unit_block, fixed) get
-// their first period at once: Start up to one Interval later.
+// currency is the issuer profile's. Start may not be before the first day of
+// the issuer's current month, in its zone. In-advance kinds (unit_block,
+// fixed) get their first period at once: Start up to one Interval later.
 func (b *Billing) CreateAgreement(ctx context.Context, a Agreement) (*Agreement, error) {
 	if err := b.requireParent(ctx, a.IssuerID, a.PayerID); err != nil {
 		return nil, err
@@ -99,6 +100,11 @@ func (b *Billing) CreateAgreement(ctx context.Context, a Agreement) (*Agreement,
 	}
 	if a.Start.IsZero() {
 		a.Start = b.today(prof.location())
+	}
+	// No back-issuing: an agreement may start this month at the earliest, in
+	// the issuer's zone. Older amounts are one-off charges.
+	if first := firstOfMonth(b.today(prof.location())); a.Start.Before(first) {
+		return nil, invalid("an agreement cannot start before %s, the first day of the issuer's current month", first)
 	}
 	if a.End != nil && !a.Start.Before(*a.End) {
 		return nil, invalid("the agreement must end after it starts")

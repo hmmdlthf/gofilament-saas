@@ -3,12 +3,18 @@ package panels_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -64,6 +70,7 @@ type tbApp struct {
 	canPay       atomic.Bool
 	canEdit      atomic.Bool
 	billingToUse *treebill.Billing
+	now          atomic.Int64 // the clock, Unix nanoseconds
 }
 
 func newTBApp(t *testing.T) *tbApp {
@@ -72,7 +79,8 @@ func newTBApp(t *testing.T) *tbApp {
 	a.canIssue.Store(true)
 	a.canPay.Store(true)
 	a.canEdit.Store(true)
-	clk := func() time.Time { return time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC) }
+	a.now.Store(time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC).UnixNano())
+	clk := func() time.Time { return time.Unix(0, a.now.Load()).UTC() }
 	disk := "tb-" + t.Name()
 	storage.RegisterDisk(disk, storage.NewMemoryDriver())
 	a.inv = invoice.New(invoice.Options{Now: clk})
@@ -532,5 +540,111 @@ func TestDownloadLinks(t *testing.T) {
 	}
 	if code, _, _ := get(l[:len(l)-3] + "000"); code != 404 {
 		t.Errorf("bad signature: %d", code)
+	}
+}
+
+// get fetches a link's path from the app.
+func (a *tbApp) get(raw string) *httptest.ResponseRecorder {
+	u, _ := url.Parse(raw)
+	req := httptest.NewRequest("GET", "http://example.com"+u.RequestURI(), nil)
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestInvoiceDownloadIsSandboxed(t *testing.T) {
+	a := newTBApp(t)
+	i12 := a.open(t, "1", "2", 10000)
+	rec := a.get(panels.TreeBillingLink(panels.TreeBillingOptions{LinkKey: []byte("k")}, "invoice", i12.ID))
+	if rec.Code != 200 {
+		t.Fatalf("invoice: %d %s", rec.Code, rec.Body)
+	}
+	if h := rec.Header(); h.Get("Content-Security-Policy") != "sandbox" || h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("headers = %v", h)
+	}
+}
+
+func TestInvoiceDownloadRenderErrorIsNotFound(t *testing.T) {
+	inv := invoice.New(invoice.Options{Renderer: invoice.RendererFunc(func(context.Context, io.Writer, *invoice.Invoice) error {
+		return errors.New("template broke")
+	})})
+	b, err := treebill.New(treebill.Options{Store: partners.NewMemoryStore(), Invoices: inv, Tree: tbTree{"2": "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := b.SaveProfile(ctx, treebill.Profile{TenantID: "1", Name: "Issuer 1", Currency: "SAR", VATRate: 1500, TimeZone: "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := inv.CreateDraft(ctx, invoice.Invoice{IssuerID: "iss_tree_1", Currency: "SAR", Customer: invoice.Party{ID: "2"},
+		Lines: []invoice.Line{{Description: "Units", Quantity: 1, UnitAmount: 100}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inv.Finalize(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	app := golaravel.New()
+	o := panels.TreeBillingOptions{LinkKey: []byte("k")}
+	panels.TreeBillingRoutes(app.Router, b, o)
+	u, _ := url.Parse(panels.TreeBillingLink(o, "invoice", d.ID))
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "http://example.com"+u.RequestURI(), nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("a failed render answered %d %q, want 404", rec.Code, rec.Body)
+	}
+}
+
+func TestLinksAreSignedWithTheTreebillPrefix(t *testing.T) {
+	a := newTBApp(t)
+	i12 := a.open(t, "1", "2", 10000)
+	exp := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	sign := func(msg string) string {
+		m := hmac.New(sha256.New, []byte("k"))
+		m.Write([]byte(msg))
+		return hex.EncodeToString(m.Sum(nil))
+	}
+	link := func(sig string) string {
+		return "/tree-billing/invoice?" + url.Values{"id": {i12.ID}, "exp": {exp}, "sig": {sig}}.Encode()
+	}
+	if rec := a.get(link(sign("treebill|invoice|" + i12.ID + "|" + exp))); rec.Code != 200 {
+		t.Errorf("prefixed signature: %d", rec.Code)
+	}
+	if rec := a.get(link(sign("invoice|" + i12.ID + "|" + exp))); rec.Code != 404 {
+		t.Errorf("unprefixed signature accepted: %d", rec.Code)
+	}
+}
+
+func TestDaysOverdueCountedInTheIssuersZone(t *testing.T) {
+	a := newTBApp(t)
+	// issued Nov 25 22:00 UTC with 14 days' terms: due Dec 9 22:00 UTC, which
+	// is Dec 10 01:00 in Riyadh, the issuer's zone. On Dec 11 that is 1 day.
+	a.now.Store(time.Date(2026, 11, 25, 22, 0, 0, 0, time.UTC).UnixNano())
+	i12 := a.open(t, "1", "2", 10000)
+	a.now.Store(time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC).UnixNano())
+	if due := i12.DueAt.UTC(); due.Day() != 9 || due.Hour() != 22 {
+		t.Fatalf("due = %s", due)
+	}
+	days := func(path, tenant string) []float64 {
+		t.Helper()
+		var out struct {
+			Data []map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(a.must(t, "GET", path, tenant, nil)), &out); err != nil {
+			t.Fatal(err)
+		}
+		var ds []float64
+		for _, r := range out.Data {
+			if r["id"] == i12.ID {
+				ds = append(ds, r["days_overdue"].(float64))
+			}
+		}
+		return ds
+	}
+	if got := days("resources/tree-issued", "1"); len(got) != 1 || got[0] != 1 {
+		t.Errorf("Issued days overdue = %v, want [1]", got)
+	}
+	if got := days("resources/tree-bills", "2"); len(got) != 1 || got[0] != 1 {
+		t.Errorf("Bills days overdue = %v, want [1]", got)
 	}
 }

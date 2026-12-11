@@ -158,7 +158,7 @@ func TestCurrencyLockedWithActiveAgreements(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.profile(t, "1")
-	a, err := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fleet", Kind: treebill.KindUnitDays,
+	a, err := e.createAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fleet", Kind: treebill.KindUnitDays,
 		DailyRate: 100, Start: treebill.Date{Year: 2026, Month: 12, Day: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -271,4 +271,16 @@ func TestSaveProfileNameFallbackOnlyOnNotFound(t *testing.T) {
 	if _, err := mk(boom).SaveProfile(ctx, p); !errors.Is(err, boom) {
 		t.Errorf("other error: %v", err)
 	}
+}
+
+// createAgreement creates a as its issuer would have in the month it starts:
+// with the clock at noon UTC of Start when that is past, then put back.
+// CreateAgreement refuses a Start before the issuer's current month.
+func (e *env) createAgreement(ctx context.Context, a treebill.Agreement) (*treebill.Agreement, error) {
+	now := e.clock.now()
+	if at := a.Start.In(time.UTC).Add(9 * time.Hour); !a.Start.IsZero() && at.Before(now) {
+		e.clock.set(at)
+		defer e.clock.set(now)
+	}
+	return e.b.CreateAgreement(ctx, a)
 }

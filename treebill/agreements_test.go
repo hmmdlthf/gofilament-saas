@@ -51,16 +51,16 @@ func TestCreateAgreementRequiresParentIssuer(t *testing.T) {
 	ctx := context.Background()
 	e.profile(t, "1")
 	a := treebill.Agreement{IssuerID: "1", PayerID: "3", Name: "x", Kind: treebill.KindUnitDays, DailyRate: 10, Start: d(2026, 12, 1)}
-	if _, err := e.b.CreateAgreement(ctx, a); !errors.Is(err, treebill.ErrNotParent) {
+	if _, err := e.createAgreement(ctx, a); !errors.Is(err, treebill.ErrNotParent) {
 		t.Errorf("grandchild payer: %v", err)
 	}
 	a.PayerID = "9"
-	if _, err := e.b.CreateAgreement(ctx, a); !errors.Is(err, treebill.ErrNotParent) {
+	if _, err := e.createAgreement(ctx, a); !errors.Is(err, treebill.ErrNotParent) {
 		t.Errorf("unknown payer: %v", err)
 	}
 	// tenant 2 is a valid issuer parent of 3, but has no profile
 	a.IssuerID, a.PayerID = "2", "3"
-	if _, err := e.b.CreateAgreement(ctx, a); !errors.Is(err, treebill.ErrNoProfile) {
+	if _, err := e.createAgreement(ctx, a); !errors.Is(err, treebill.ErrNoProfile) {
 		t.Errorf("no profile: %v", err)
 	}
 }
@@ -85,21 +85,21 @@ func TestCreateAgreementValidatesKind(t *testing.T) {
 	for name, v := range bad {
 		a := base
 		a.Kind, a.DailyRate, a.Units, a.UnitPrice, a.Amount, a.Interval, a.Overage = v.Kind, v.DailyRate, v.Units, v.UnitPrice, v.Amount, v.Interval, v.Overage
-		if _, err := e.b.CreateAgreement(ctx, a); !errors.Is(err, treebill.ErrInvalid) {
+		if _, err := e.createAgreement(ctx, a); !errors.Is(err, treebill.ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
 		}
 	}
 	a := base
 	a.End = &[]treebill.Date{d(2026, 11, 1)}[0]
 	a.Kind, a.DailyRate = treebill.KindUnitDays, 5
-	if _, err := e.b.CreateAgreement(ctx, a); !errors.Is(err, treebill.ErrInvalid) {
+	if _, err := e.createAgreement(ctx, a); !errors.Is(err, treebill.ErrInvalid) {
 		t.Errorf("end before start: %v", err)
 	}
 
 	// valid ones: the currency comes from the profile; in-advance kinds get a first period
 	ud := base
 	ud.Kind, ud.DailyRate = treebill.KindUnitDays, 5
-	got, err := e.b.CreateAgreement(ctx, ud)
+	got, err := e.createAgreement(ctx, ud)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestCreateAgreementValidatesKind(t *testing.T) {
 	}
 	blk := base
 	blk.Kind, blk.Units, blk.UnitPrice, blk.Interval, blk.Overage, blk.DailyRate = treebill.KindUnitBlock, 10, 3000, treebill.IntervalMonthly, treebill.OverageBlock, 150
-	got, err = e.b.CreateAgreement(ctx, blk)
+	got, err = e.createAgreement(ctx, blk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestCreateAgreementValidatesKind(t *testing.T) {
 	fx := base
 	fx.Kind, fx.Amount, fx.Interval = treebill.KindFixed, 100000, treebill.IntervalYearly
 	fx.Start = d(2026, 1, 31)
-	got, err = e.b.CreateAgreement(ctx, fx)
+	got, err = e.createAgreement(ctx, fx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestCreateAgreementValidatesKind(t *testing.T) {
 func (e *env) block(t *testing.T, start treebill.Date) *treebill.Agreement {
 	t.Helper()
 	e.profile(t, "1")
-	a, err := e.b.CreateAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Block", Kind: treebill.KindUnitBlock,
+	a, err := e.createAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Block", Kind: treebill.KindUnitBlock,
 		Units: 10, UnitPrice: 3000, Interval: treebill.IntervalMonthly, Overage: treebill.OverageBlock, Start: start})
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestChangeUnitsOnlyForActiveBlocks(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.profile(t, "1")
-	fx, _ := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "F", Kind: treebill.KindFixed, Amount: 100,
+	fx, _ := e.createAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "F", Kind: treebill.KindFixed, Amount: 100,
 		Interval: treebill.IntervalMonthly, Start: d(2026, 12, 1)})
 	if _, err := e.b.ChangeUnits(ctx, fx.ID, 5, "ops"); !errors.Is(err, treebill.ErrInvalid) {
 		t.Errorf("fixed: %v", err)

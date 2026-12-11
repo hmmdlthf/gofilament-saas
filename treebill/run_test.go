@@ -87,7 +87,7 @@ func (e *runEnv) run(t *testing.T) treebill.RunResult {
 func (e *runEnv) unitDays(t *testing.T, start treebill.Date, end *treebill.Date) *treebill.Agreement {
 	t.Helper()
 	e.profile(t, "1")
-	a, err := e.b.CreateAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Units", Kind: treebill.KindUnitDays,
+	a, err := e.createAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Units", Kind: treebill.KindUnitDays,
 		DailyRate: 50, Start: start, End: end})
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +228,7 @@ func TestRunDueResumesAfterDraft(t *testing.T) {
 func (e *runEnv) block(t *testing.T, start treebill.Date, iv treebill.Interval, price int64, ov treebill.Overage) *treebill.Agreement {
 	t.Helper()
 	e.profile(t, "1")
-	a, err := e.b.CreateAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Block", Kind: treebill.KindUnitBlock,
+	a, err := e.createAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Block", Kind: treebill.KindUnitBlock,
 		Units: 10, UnitPrice: price, Interval: iv, Overage: ov, DailyRate: 40, Start: start})
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +322,7 @@ func TestPendingUnitsApplyAtRenewal(t *testing.T) {
 func TestMonthEndClamp(t *testing.T) {
 	e := newRunEnv(t, nil)
 	e.profile(t, "1")
-	a, err := e.b.CreateAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fee", Kind: treebill.KindFixed,
+	a, err := e.createAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fee", Kind: treebill.KindFixed,
 		Amount: 5000, Interval: treebill.IntervalMonthly, Start: d(2027, 1, 31)})
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +363,7 @@ func TestEndStopsPeriodsAndMarksEnded(t *testing.T) {
 	e := newRunEnv(t, nil)
 	e.profile(t, "1")
 	end := d(2026, 12, 15)
-	a, err := e.b.CreateAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fee", Kind: treebill.KindFixed,
+	a, err := e.createAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fee", Kind: treebill.KindFixed,
 		Amount: 5000, Interval: treebill.IntervalMonthly, Start: d(2026, 11, 1), End: &end})
 	if err != nil {
 		t.Fatal(err)
@@ -492,7 +492,7 @@ func TestTimeZoneOfIssuer(t *testing.T) {
 	if _, err := e.b.SaveProfile(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.b.CreateAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "U", Kind: treebill.KindUnitDays,
+	if _, err := e.createAgreement(context.Background(), treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "U", Kind: treebill.KindUnitDays,
 		DailyRate: 50, Start: d(2026, 11, 1)}); err != nil {
 		t.Fatal(err)
 	}
@@ -567,12 +567,12 @@ func TestNilMeterIsAnErrorForThatPairOnly(t *testing.T) {
 	e.at(t, 2026, 11, 10, 12, 0)
 	e.profile(t, "1")
 	ctx := context.Background()
-	if _, err := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "U", Kind: treebill.KindUnitDays, DailyRate: 50, Start: d(2026, 11, 1)}); err != nil {
+	if _, err := e.createAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "U", Kind: treebill.KindUnitDays, DailyRate: 50, Start: d(2026, 11, 1)}); err != nil {
 		t.Fatal(err)
 	}
 	// payer 3's parent is 2, so give issuer 2 a profile and a fixed fee for 3
 	e.profile(t, "2")
-	if _, err := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "2", PayerID: "3", Name: "F", Kind: treebill.KindFixed, Amount: 900,
+	if _, err := e.createAgreement(ctx, treebill.Agreement{IssuerID: "2", PayerID: "3", Name: "F", Kind: treebill.KindFixed, Amount: 900,
 		Interval: treebill.IntervalMonthly, Start: d(2026, 11, 1)}); err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +647,7 @@ func TestEndedAgreementCatchesUpMissedPeriods(t *testing.T) {
 	e := newRunEnv(t, nil)
 	e.profile(t, "1")
 	ctx := context.Background()
-	a, err := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fee", Kind: treebill.KindFixed,
+	a, err := e.createAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "Fee", Kind: treebill.KindFixed,
 		Amount: 5000, Interval: treebill.IntervalMonthly, Start: d(2027, 1, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -673,13 +673,14 @@ func TestEndedAgreementCatchesUpMissedPeriods(t *testing.T) {
 }
 
 func TestOverageUsesUnitsInForceEachDay(t *testing.T) {
-	// 12 units every day; block of 10 lowered to 8 at the Dec 11 renewal
+	// 12 units every day; a block of 10 lowered to 8 from the Jan 1 renewal.
+	// Overage is priced per day against UnitsHistory, the units in force that day.
 	e := newRunEnv(t, &fakeMeter{daily: fixed(12)})
 	ctx := context.Background()
 	e.at(t, 2026, 12, 1, 12, 0)
 	a := e.block(t, d(2026, 12, 1), treebill.IntervalMonthly, 3000, treebill.OverageBill)
 	e.run(t)
-	// monthly periods renew on the 1st, so use a fixed 10-day check below instead via raise
+	// the lower is pending until the next period, Jan 1
 	if _, err := e.b.ChangeUnits(ctx, a.ID, 8, "ops"); err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +740,7 @@ func TestMeteredAgreementsMayNotOverlap(t *testing.T) {
 	e.profile(t, "1")
 	ctx := context.Background()
 	mk := func(start treebill.Date, end *treebill.Date, kind treebill.Kind, ov treebill.Overage) error {
-		_, err := e.b.CreateAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "M", Kind: kind, DailyRate: 5,
+		_, err := e.createAgreement(ctx, treebill.Agreement{IssuerID: "1", PayerID: "2", Name: "M", Kind: kind, DailyRate: 5,
 			Units: 10, UnitPrice: 100, Interval: treebill.IntervalMonthly, Overage: ov, Start: start, End: end})
 		return err
 	}

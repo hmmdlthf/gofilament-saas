@@ -95,7 +95,9 @@ func (b *Billing) checkBlocks(ctx context.Context, acct string, add int) error {
 }
 
 // CanMove checks whether n active units may move from account from to
-// account to. The standing check is CanActivate's, on to. A block counts
+// account to. The standing check is CanActivate's, on to, except that a
+// standing caused by from or one of from's ancestors does not refuse: the
+// units are already under that account. A block counts
 // only where the units are new: to and those of its ancestors that are
 // neither from nor one of from's ancestors, since the others already hold
 // the units. An empty from is CanActivate. It returns nil or an
@@ -104,17 +106,6 @@ func (b *Billing) CanMove(ctx context.Context, from, to string, n int) error {
 	if from == "" {
 		return b.CanActivate(ctx, to, n)
 	}
-	eff, err := b.EffectiveStanding(ctx, to)
-	if err != nil {
-		return err
-	}
-	if eff.Level.Cascades() {
-		return &ActivationError{Reason: ReasonStanding, Account: eff.Cause, Standing: &eff}
-	}
-	toAnc, err := b.tree.Ancestors(ctx, to)
-	if err != nil {
-		return err
-	}
 	fromAnc, err := b.tree.Ancestors(ctx, from)
 	if err != nil {
 		return err
@@ -122,6 +113,19 @@ func (b *Billing) CanMove(ctx context.Context, from, to string, n int) error {
 	held := map[string]bool{from: true}
 	for _, a := range fromAnc {
 		held[a] = true
+	}
+	eff, err := b.EffectiveStanding(ctx, to)
+	if err != nil {
+		return err
+	}
+	// A unit moving inside the account that is blocked (or below it) is
+	// already under that account: not a new activation.
+	if eff.Level.Cascades() && !held[eff.Cause] {
+		return &ActivationError{Reason: ReasonStanding, Account: eff.Cause, Standing: &eff}
+	}
+	toAnc, err := b.tree.Ancestors(ctx, to)
+	if err != nil {
+		return err
 	}
 	for _, acct := range append([]string{to}, toAnc...) {
 		if held[acct] {
