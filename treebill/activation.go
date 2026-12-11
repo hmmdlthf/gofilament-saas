@@ -93,3 +93,43 @@ func (b *Billing) checkBlocks(ctx context.Context, acct string, add int) error {
 	}
 	return nil
 }
+
+// CanMove checks whether n active units may move from account from to
+// account to. The standing check is CanActivate's, on to. A block counts
+// only where the units are new: to and those of its ancestors that are
+// neither from nor one of from's ancestors, since the others already hold
+// the units. An empty from is CanActivate. It returns nil or an
+// *ActivationError.
+func (b *Billing) CanMove(ctx context.Context, from, to string, n int) error {
+	if from == "" {
+		return b.CanActivate(ctx, to, n)
+	}
+	eff, err := b.EffectiveStanding(ctx, to)
+	if err != nil {
+		return err
+	}
+	if eff.Level.Cascades() {
+		return &ActivationError{Reason: ReasonStanding, Account: eff.Cause, Standing: &eff}
+	}
+	toAnc, err := b.tree.Ancestors(ctx, to)
+	if err != nil {
+		return err
+	}
+	fromAnc, err := b.tree.Ancestors(ctx, from)
+	if err != nil {
+		return err
+	}
+	held := map[string]bool{from: true}
+	for _, a := range fromAnc {
+		held[a] = true
+	}
+	for _, acct := range append([]string{to}, toAnc...) {
+		if held[acct] {
+			continue
+		}
+		if err := b.checkBlocks(ctx, acct, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}

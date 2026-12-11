@@ -31,13 +31,19 @@ type stEnv struct {
 // newStEnv builds the tree 1 <- 2 <- 3 <- 4 with profiles for 1, 2 and 3.
 func newStEnv(t *testing.T) *stEnv {
 	t.Helper()
+	return newStEnvTree(t, fakeTree{"2": "1", "3": "2", "4": "3"})
+}
+
+// newStEnvTree is newStEnv over another tree (child -> parent).
+func newStEnvTree(t *testing.T, tree fakeTree) *stEnv {
+	t.Helper()
 	e := &stEnv{ev: events.NewDispatcher(), fired: map[string][]any{}, active: map[string]int{}}
 	clk := &clock{t: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
 	inv := invoice.New(invoice.Options{Now: clk.now, Events: e.ev})
 	disk := "treebill-test-" + t.Name()
 	storage.RegisterDisk(disk, storage.NewMemoryDriver())
 	b, err := treebill.New(treebill.Options{Store: partners.NewMemoryStore(), Invoices: inv, Meter: activeMeter{e.active},
-		Tree: fakeTree{"2": "1", "3": "2", "4": "3"}, Now: clk.now, Events: e.ev, Files: disk})
+		Tree: tree, Now: clk.now, Events: e.ev, Files: disk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +243,7 @@ func TestEffectiveStandingWorstWins(t *testing.T) {
 
 func (e *stEnv) block(t *testing.T, payer string, units int, ov treebill.Overage, start treebill.Date, end *treebill.Date) *treebill.Agreement {
 	t.Helper()
-	issuer := map[string]string{"2": "1", "3": "2"}[payer]
+	issuer := map[string]string{"2": "1", "3": "2", "5": "3"}[payer]
 	a := treebill.Agreement{IssuerID: issuer, PayerID: payer, Name: "Block", Kind: treebill.KindUnitBlock, Units: units, UnitPrice: 100,
 		Interval: treebill.IntervalMonthly, Overage: ov, Start: start, End: end}
 	if ov == treebill.OverageBill {
@@ -475,5 +481,63 @@ func TestIssuerWithoutProfileUsesDefaults(t *testing.T) {
 	e.setNow(2026, 12, 11) // due Nov 15: 26 days
 	if s := e.level(t, "2"); s.Level != treebill.LevelBlocked {
 		t.Errorf("standing = %+v", s)
+	}
+}
+
+// CanMove: 1 > 2 > 3 > {4, 5}, and 6 under 1 (outside 2's block).
+func newMoveEnv(t *testing.T) *stEnv {
+	return newStEnvTree(t, fakeTree{"2": "1", "3": "2", "4": "3", "5": "3", "6": "1"})
+}
+
+func TestCanMoveInsideTheSameFullBlockIsAllowed(t *testing.T) {
+	e := newMoveEnv(t)
+	e.block(t, "2", 5, treebill.OverageBlock, d(2026, 12, 1), nil)
+	e.active["2"] = 5
+	ctx := context.Background()
+	if err := e.b.CanMove(ctx, "4", "5", 1); err != nil {
+		t.Errorf("move between fleets under the same full block: %v", err)
+	}
+	if err := e.b.CanMove(ctx, "4", "3", 1); err != nil {
+		t.Errorf("move up into an ancestor: %v", err)
+	}
+	// An empty from is an activation.
+	var ae *treebill.ActivationError
+	if err := e.b.CanMove(ctx, "", "5", 1); !errors.As(err, &ae) || ae.Reason != "block_full" || ae.Account != "2" {
+		t.Errorf("empty from: %#v", err)
+	}
+}
+
+func TestCanMoveFromOutsideIntoFullBlockIsRefused(t *testing.T) {
+	e := newMoveEnv(t)
+	e.block(t, "2", 5, treebill.OverageBlock, d(2026, 12, 1), nil)
+	e.active["2"] = 5
+	var ae *treebill.ActivationError
+	if err := e.b.CanMove(context.Background(), "6", "4", 1); !errors.As(err, &ae) || ae.Reason != "block_full" || ae.Account != "2" || ae.Units != 5 || ae.Active != 5 {
+		t.Fatalf("err = %#v", err)
+	}
+	e.active["2"] = 4
+	if err := e.b.CanMove(context.Background(), "6", "4", 1); err != nil {
+		t.Errorf("room for one: %v", err)
+	}
+}
+
+func TestCanMoveIntoFleetWithItsOwnFullBlockIsRefused(t *testing.T) {
+	e := newMoveEnv(t)
+	e.block(t, "2", 9, treebill.OverageBlock, d(2026, 12, 1), nil)
+	e.block(t, "5", 1, treebill.OverageBlock, d(2026, 12, 1), nil)
+	e.active["2"], e.active["5"] = 3, 1
+	var ae *treebill.ActivationError
+	if err := e.b.CanMove(context.Background(), "4", "5", 1); !errors.As(err, &ae) || ae.Account != "5" {
+		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestCanMoveAppliesStanding(t *testing.T) {
+	e := newMoveEnv(t)
+	e.owe(t, "1", "2", d(2026, 11, 1)) // 2 suspended
+	e.setNow(2026, 12, 11)
+	var ae *treebill.ActivationError
+	if err := e.b.CanMove(context.Background(), "4", "5", 1); !errors.As(err, &ae) || ae.Reason != "standing" || ae.Account != "2" {
+		t.Fatalf("err = %#v", err)
 	}
 }
