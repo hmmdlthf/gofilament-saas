@@ -282,3 +282,30 @@ func TestEventsFired(t *testing.T) {
 		t.Errorf("last standing event = %+v", se)
 	}
 }
+
+func TestAcceptProofOverDueIsInvalid(t *testing.T) {
+	e := newStEnv(t)
+	ctx := context.Background()
+	inv := e.openInvoice(t)
+	p, _ := e.b.SubmitProof(ctx, inv.ID, "2", bytesReader(pdfBytes), "a.pdf", "application/pdf", 0, 100, "", "u")
+	if _, err := e.b.AcceptProof(ctx, p.ID, inv.AmountDue+1, "rev"); !errors.Is(err, treebill.ErrInvalid) {
+		t.Errorf("err = %v", err)
+	}
+	if got, _, _ := e.b.Proofs(ctx, treebill.ProofQuery{Status: "pending"}); len(got) != 1 {
+		t.Errorf("proof must stay pending")
+	}
+}
+
+func TestAcceptProofRetryKeepsRecordedAmount(t *testing.T) {
+	e := newStEnv(t)
+	ctx := context.Background()
+	inv := e.openInvoice(t)
+	p, _ := e.b.SubmitProof(ctx, inv.ID, "2", bytesReader(pdfBytes), "a.pdf", "application/pdf", 0, 4000, "", "u")
+	if _, err := e.inv.RecordPayment(ctx, inv.ID, invoice.PaymentRecord{Ref: "proof:" + p.ID, Amount: 4000, Method: "bank_transfer"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.b.AcceptProof(ctx, p.ID, 7000, "rev")
+	if err != nil || got.Amount != 4000 {
+		t.Errorf("got = %+v %v", got, err)
+	}
+}

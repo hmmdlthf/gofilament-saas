@@ -72,14 +72,14 @@ const issuerPrefix = "iss_tree_"
 
 // Standing is tenant's own standing as a payer: the level of its worst open
 // invoice issued through treebill. An invoice with a proof awaiting review
-// counts as at most a warning.
+// counts as at most a warning when the pending proofs on it cover its amount due.
 func (b *Billing) Standing(ctx context.Context, tenant string) (Standing, error) {
 	st := Standing{TenantID: tenant, Level: LevelOK, Cause: tenant}
 	invs, _, err := b.invoices.Invoices(ctx, invoice.Query{CustomerID: tenant, Status: invoice.Open})
 	if err != nil {
 		return st, err
 	}
-	var pending map[string]bool
+	var pending map[string]int64
 	profiles := map[string]*Profile{}
 	for _, inv := range invs {
 		if !invoiceRelevant(inv) {
@@ -88,13 +88,13 @@ func (b *Billing) Standing(ctx context.Context, tenant string) (Standing, error)
 		issuer := strings.TrimPrefix(inv.IssuerID, issuerPrefix)
 		p, ok := profiles[issuer]
 		if !ok {
-			if p, err = b.Profile(ctx, issuer); err != nil && !errors.Is(err, ErrNoProfile) {
+			if p, err = b.Profile(ctx, issuer); errors.Is(err, ErrNoProfile) {
+				b.log.Warn("treebill: issuer has no profile; standing uses the default rules and UTC", "issuer", issuer)
+				p = &Profile{TenantID: issuer, TimeZone: "UTC", Rules: Rules{WarnDays: 1, BlockDays: 14, SuspendDays: 30}}
+			} else if err != nil {
 				return st, err
 			}
 			profiles[issuer] = p
-		}
-		if p == nil {
-			continue
 		}
 		loc := p.location()
 		due := inv.DueAt
@@ -112,7 +112,7 @@ func (b *Billing) Standing(ctx context.Context, tenant string) (Standing, error)
 					return st, err
 				}
 			}
-			if pending[inv.ID] {
+			if pending[inv.ID] >= inv.AmountDue { // proofs that cover what is due
 				level, threshold = LevelWarning, p.Rules.WarnDays
 			}
 		}
@@ -140,15 +140,19 @@ func levelFor(r Rules, days int) (Level, int) {
 	return LevelOK, 0
 }
 
-// pendingInvoices is the set of invoices of payer that have a proof awaiting review.
-func (b *Billing) pendingInvoices(ctx context.Context, payer string) (map[string]bool, error) {
+// pendingInvoices is, per invoice of payer, the sum of its proofs awaiting review.
+func (b *Billing) pendingInvoices(ctx context.Context, payer string) (map[string]int64, error) {
 	docs, _, err := b.store.Find(ctx, kindProof, partners.Filter{K2: payer, K4: ProofPending})
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]bool{}
+	out := map[string]int64{}
 	for _, d := range docs {
-		out[d.K1] = true
+		var p Proof
+		if err := decode(d, &p); err != nil {
+			return nil, err
+		}
+		out[d.K1] += p.Amount
 	}
 	return out, nil
 }

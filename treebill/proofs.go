@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -227,11 +228,28 @@ func (b *Billing) AcceptProof(ctx context.Context, proofID string, amount int64,
 	if amount <= 0 {
 		amount = p.Amount
 	}
+	ref := "proof:" + p.ID
+	cur0, err := b.invoices.Invoice(ctx, p.InvoiceID)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(cur0.Payments, func(pr invoice.PaymentRecord) bool { return pr.Ref == ref }) && amount > cur0.AmountDue {
+		return nil, invalid("%d is more than the %d due", amount, cur0.AmountDue)
+	}
 	// The payment is recorded by Ref, so a crash before the proof is saved
 	// is repaired by accepting again.
-	if _, err := b.invoices.RecordPayment(ctx, p.InvoiceID, invoice.PaymentRecord{Ref: "proof:" + p.ID, Amount: amount,
-		Method: "bank_transfer", At: b.now(), Note: "Proof of transfer accepted by " + by}); err != nil {
+	inv, err := b.invoices.RecordPayment(ctx, p.InvoiceID, invoice.PaymentRecord{Ref: ref, Amount: amount,
+		Method: "bank_transfer", At: b.now(), Note: "Proof of transfer accepted by " + by})
+	if err != nil {
+		if errors.Is(err, invoice.ErrOverpaid) {
+			return nil, invalid("%v", err)
+		}
 		return nil, err
+	}
+	for _, pr := range inv.Payments { // the first recording wins on a retry
+		if pr.Ref == ref {
+			amount = pr.Amount
+		}
 	}
 	p.Amount = amount
 	if err := b.review(ctx, p, cur, ProofAccepted, by); err != nil {

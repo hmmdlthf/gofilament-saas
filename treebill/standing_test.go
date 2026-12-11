@@ -389,3 +389,83 @@ func TestRunDueStoresStandingAndFiresOnChange(t *testing.T) {
 		t.Errorf("events after settling = %d", n)
 	}
 }
+
+func TestTokenProofDoesNotCapStanding(t *testing.T) {
+	e := newStEnv(t)
+	ctx := context.Background()
+	inv := e.owe(t, "1", "2", d(2026, 11, 1))
+	e.setNow(2026, 12, 11) // 40 days
+	if _, err := e.b.SubmitProof(ctx, inv.ID, "2", bytesReader(pngBytes), "a.png", "image/png", 0, 1, "", "u"); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.level(t, "2"); s.Level != treebill.LevelSuspended {
+		t.Errorf("token proof: %+v", s)
+	}
+	// a second proof that makes the pending sum cover what is due caps it
+	if _, err := e.b.SubmitProof(ctx, inv.ID, "2", bytesReader(pngBytes), "b.png", "image/png", 0, inv.AmountDue-1, "", "u"); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.level(t, "2"); s.Level != treebill.LevelWarning {
+		t.Errorf("two proofs covering the amount: %+v", s)
+	}
+}
+
+func TestFullProofCapsStanding(t *testing.T) {
+	e := newStEnv(t)
+	inv := e.owe(t, "1", "2", d(2026, 11, 1))
+	e.setNow(2026, 12, 11)
+	if _, err := e.b.SubmitProof(context.Background(), inv.ID, "2", bytesReader(pngBytes), "a.png", "image/png", 0, 0, "", "u"); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.level(t, "2"); s.Level != treebill.LevelWarning {
+		t.Errorf("full proof: %+v", s)
+	}
+}
+
+func TestOtherPayersInvoiceDoesNotAffect(t *testing.T) {
+	e := newStEnv(t)
+	e.owe(t, "2", "3", d(2026, 11, 1))
+	e.setNow(2026, 12, 11)
+	if s := e.level(t, "2"); s.Level != treebill.LevelOK {
+		t.Errorf("payer 2: %+v", s)
+	}
+	if s := e.level(t, "3"); s.Level != treebill.LevelSuspended {
+		t.Errorf("payer 3: %+v", s)
+	}
+}
+
+func TestTwoIssuersWithDifferentRules(t *testing.T) {
+	e := newStEnv(t)
+	ctx := context.Background()
+	p := validProfile("3")
+	p.Rules = treebill.Rules{WarnDays: 1, BlockDays: 3, SuspendDays: 5}
+	p.TimeZone = "Pacific/Auckland"
+	if _, err := e.b.SaveProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	// tenant 4 owes 3 (strict rules) and, in a no-profile world, nobody else
+	e.owe(t, "3", "4", d(2026, 12, 6))
+	e.setNow(2026, 12, 11) // 5 days under strict rules: suspended
+	if s := e.level(t, "4"); s.Level != treebill.LevelSuspended || s.DaysOverdue < 5 {
+		t.Errorf("strict issuer: %+v", s)
+	}
+}
+
+func TestIssuerWithoutProfileUsesDefaults(t *testing.T) {
+	e := newStEnv(t)
+	ctx := context.Background()
+	d0, err := e.inv.SaveIssuer(ctx, &invoice.Issuer{ID: "iss_tree_9", Party: invoice.Party{Name: "Nine"}, PaymentTermsDays: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setNow(2026, 11, 1)
+	draft, _ := e.inv.CreateDraft(ctx, invoice.Invoice{IssuerID: d0.ID, Currency: "SAR", Customer: invoice.Party{ID: "2", Name: "x"},
+		Lines: []invoice.Line{{Description: "x", Quantity: 1, UnitAmount: 100}}})
+	if _, err := e.inv.Finalize(ctx, draft.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.setNow(2026, 12, 11) // due Nov 15: 26 days
+	if s := e.level(t, "2"); s.Level != treebill.LevelBlocked {
+		t.Errorf("standing = %+v", s)
+	}
+}
