@@ -44,7 +44,7 @@ func attentionWidget(m *partners.Manager) *widgets.TableWidget {
 		Columns(
 			widgets.TableWidgetColumn{Name: "what", Label: "What"},
 			widgets.TableWidgetColumn{Name: "name", Label: "Partner"},
-			widgets.TableWidgetColumn{Name: "text", Label: ""},
+			widgets.TableWidgetColumn{Name: "text", Label: "Details"},
 			widgets.TableWidgetColumn{Name: "since", Label: "Since"},
 		).
 		Rows(func(ctx *filament.Context) []map[string]any {
@@ -52,21 +52,27 @@ func attentionWidget(m *partners.Manager) *widgets.TableWidget {
 			if err != nil {
 				return nil
 			}
-			base := strings.TrimRight(ctx.Panel().GetPath(), "/") + "/#/resources/"
 			var rows []map[string]any
 			for _, a := range list {
-				url := base + "partners/" + a.PartnerID + "/view"
+				url := resourceLink(ctx, "partners/"+a.PartnerID)
 				switch {
 				case a.What == partners.AttentionApplication:
-					url = base + "partner-applications/" + a.PartnerID + "/view"
+					url = resourceLink(ctx, "partner-applications/"+a.PartnerID)
 				case a.InviteID != "":
-					url = base + "partner-invites"
+					url = resourceLink(ctx, "partner-invites/"+a.InviteID)
 				}
 				rows = append(rows, map[string]any{"what": attentionLabels[a.What], "name": a.Name, "text": a.Text,
 					"since": a.Since.Format("2 Jan 2006"), widgets.RowURL: url})
 			}
 			return rows
 		})
+}
+
+// resourceLink is a link the panel opens in place: its path, then
+// "/resources/" and the resource (and record). A "#/" link only works as a
+// page address, not when the panel opens it.
+func resourceLink(ctx *filament.Context, path string) string {
+	return strings.TrimRight(ctx.Panel().GetPath(), "/") + "/resources/" + path
 }
 
 func joinDays(d []int) string {

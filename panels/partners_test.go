@@ -199,7 +199,7 @@ func TestPartnerScreens(t *testing.T) {
 		a.app.ServeHTTP(rec, req)
 		return rec.Body.String()
 	}
-	if w := widgetsOf(); !strings.Contains(w, "Getting started") || !strings.Contains(w, `"url":"/partner/#/resources/partner-agreements"`) ||
+	if w := widgetsOf(); !strings.Contains(w, "Getting started") || !strings.Contains(w, `"url":"/partner/resources/partner-agreements"`) ||
 		!strings.Contains(w, `"badge":"To do"`) || !strings.Contains(w, `"badge":"Done"`) || !strings.Contains(w, "Required steps") {
 		t.Fatalf("getting started: %s", w)
 	}

@@ -4,6 +4,13 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Fixed
+- Dashboard links (Getting started steps, Needs attention rows) open in the panel: they were `#/resources/…`
+  addresses, which the panel only reads on page load, so tapping them did nothing.
+- Needs attention: shorter details that fit the table; invitation rows open the invitation.
+- Partner timeline: approval reads "Approved as offered" or lists the changes, instead of repeating the offer.
+- Money: the all-customers row shows the cleared total.
+
 ## [v0.16.0] - 2026-12-14
 
 ### Added

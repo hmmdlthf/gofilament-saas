@@ -48,7 +48,7 @@ func TestPartnerPricePanels(t *testing.T) {
 		a.app.ServeHTTP(rec, req)
 		return rec.Body.String()
 	}
-	if w := widgets(); !strings.Contains(w, "Your prices") || !strings.Contains(w, `"url":"/reseller/#/resources/your-prices"`) {
+	if w := widgets(); !strings.Contains(w, "Your prices") || !strings.Contains(w, `"url":"/reseller/resources/your-prices"`) {
 		t.Fatalf("getting started: %s", w)
 	}
 	_, list := a.call(t, "reseller", r.TenantID, "GET", "your-prices", nil)

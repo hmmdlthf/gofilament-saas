@@ -214,16 +214,17 @@ func myMoney(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 			}
 		}
 		for _, bal := range bals {
-			var collected int64
+			var collected, cleared int64
 			for _, cur := range by {
 				if s := cur[bal.Currency]; s != nil {
 					collected += s.collected
+					cleared += s.cleared
 				}
 			}
 			out = append(out, &MoneyRow{ID: "total-" + bal.Currency, Customer: "All customers (" + bal.Currency + ")",
 				Collected: payment.FormatMoney(collected, bal.Currency), Held: payment.FormatMoney(bal.Pending, bal.Currency),
 				Available: payment.FormatMoney(bal.Payable, bal.Currency), PaidOut: payment.FormatMoney(paid[bal.Currency], bal.Currency),
-				Cleared: "–"})
+				Cleared: payment.FormatMoney(cleared, bal.Currency)})
 		}
 		var tenants []string
 		for t := range by {
