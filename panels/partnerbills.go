@@ -509,12 +509,18 @@ type DistributorResources struct {
 	ResellerStatement *filament.BaseResource[*StatementRowView]
 	Payment           *filament.BaseResource[*PaymentRow]
 	Brand             *filament.BaseResource[*BrandRow]
+	// Earnings, Payouts and Account: what it earns on its resellers who set
+	// their own prices (the platform bills those customers and pays it).
+	Earnings *filament.BaseResource[*CommissionRow]
+	Payouts  *filament.BaseResource[*PayoutRow]
+	Account  *filament.BaseResource[*PayoutAccountRow]
 }
 
 // Distributor adds a distributor's screens to its org's panel: its program
 // and agreements, its resellers (invite one), the price lists it sells to
 // them at, the statements the platform sends it, and the statements it
-// issued its resellers (record their payments).
+// issued its resellers (record their payments), and what it earns on
+// resellers who set their own prices (earnings, payouts, payout account).
 func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) DistributorResources {
 	var o AgentOptions
 	if len(opts) > 0 {
@@ -526,7 +532,9 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 		d, err := o.PartnerOf(ctx)
 		return d, err == nil && d.Kind == partners.Distributor
 	}
-	r := DistributorResources{Program: myProgram(m, o, group), Agreements: myAgreements(m, o, group), Resellers: myResellers(m, o, group),
+	c := commonScreens(m, o, group)
+	r := DistributorResources{Program: c.program, Agreements: c.agreements, Resellers: myResellers(m, o, group),
+		Earnings: c.commissions, Payouts: c.payouts, Account: myPayoutAccount(m, o, group),
 		PriceLists: priceListsResource(m, group, func(ctx *filament.Context) (string, error) {
 			if d, ok := me(ctx); ok {
 				return d.ID, nil
@@ -551,7 +559,7 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 	}
 	r.Payment, r.Brand = myPayment(m, o, group), myBrand(m, o, group)
 	p.Resource(r.Brand).Resource(r.Program).Resource(r.Agreements).Resource(r.Resellers).Resource(r.PriceLists).Resource(r.Statements).
-		Resource(r.ResellerStatement).Resource(r.Payment)
+		Resource(r.ResellerStatement).Resource(r.Payment).Resource(r.Earnings).Resource(r.Payouts).Resource(r.Account)
 	gs, gp := gettingStarted(m, o)
 	p.Widgets(gs, gp)
 	return r
@@ -577,6 +585,10 @@ func myResellers(m *partners.Manager, o AgentOptions, group string) *filament.Ba
 		return f.Schema(forms.Section("Invite a reseller").Description("They apply through the link; we review the application.").Columns(2).Schema(
 			forms.TextInput("email").Label("Email").Email().Required(),
 			forms.TextInput("name").Label("Company"),
+			forms.Select("billing_mode").Label("Their customers are billed").Options(map[string]string{
+				string(partners.PartnerBills): "By the reseller, at its prices (it buys from you)",
+				string(partners.PartnerPrice): "By us, at the reseller's prices (you earn your price list less your cost)",
+			}).Default(string(partners.PartnerBills)),
 		))
 	})
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
@@ -591,7 +603,7 @@ func myResellers(m *partners.Manager, o AgentOptions, group string) *filament.Ba
 		if err != nil {
 			return errNoPartner
 		}
-		if _, _, err := m.InviteReseller(ctx.GoContext(), d.ID, str(data["email"]), str(data["name"])); err != nil {
+		if _, _, err := m.InviteResellerAs(ctx.GoContext(), d.ID, str(data["email"]), str(data["name"]), billingMode(data["billing_mode"])); err != nil {
 			return pFieldErr("email", err)
 		}
 		return nil
@@ -639,4 +651,12 @@ func marshalWith(v any, extra map[string]any) ([]byte, error) {
 		m[k] = x
 	}
 	return json.Marshal(m)
+}
+
+// billingMode is a form's billing mode, partner bills when unset.
+func billingMode(v any) partners.BillingMode {
+	if m := partners.BillingMode(str(v)); m != "" {
+		return m
+	}
+	return partners.PartnerBills
 }

@@ -4,6 +4,19 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- Distributors' resellers can set their own prices (`InviteResellerAs`, or staff at approval). Their wholesale amount
+  is the distributor's price list; the distributor earns that less its own cost on each paid invoice (`KindSupply`,
+  "From your resellers"), with new Earnings, Payouts and Payout account screens. A distributor's price list can't go
+  below what it pays, and raising it raises its resellers' prices that fall below it.
+- `saas.LineUpstream`, `PriceOverride.Upstream`, `saas.LineCosts`, `Customer.CreditCosts`; `Manager.TermsText`.
+
+### Fixed
+- Downgrade credit on partner's prices came wholly out of the platform's wholesale amount; the reseller now gives
+  back its part of it.
+- Partner timeline: the invitation and approval lines use staff wording ("30% of monthly fees as commission, tier
+  terms") instead of the offer's "You'd earn…".
+
 ## [v0.16.1] - 2026-12-14
 
 ### Fixed

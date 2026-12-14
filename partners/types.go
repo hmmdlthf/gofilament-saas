@@ -774,6 +774,10 @@ const (
 	// reseller: its customers' payments less the wholesale amount and the
 	// collection fee, the whole setup fee included.
 	KindCollection CommissionKind = "collection"
+	// KindSupply is a distributor's share of what its partner-price
+	// reseller's customers paid: the reseller's wholesale amount less the
+	// distributor's own.
+	KindSupply CommissionKind = "supply"
 )
 
 // Commission is what a partner earns on one paid customer invoice: an
@@ -840,6 +844,8 @@ func (c *Commission) Label() string {
 		return "Margin"
 	case KindCollection:
 		return "Collected for you"
+	case KindSupply:
+		return "From your resellers"
 	}
 	return "Commission"
 }

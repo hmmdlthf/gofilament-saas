@@ -65,12 +65,24 @@ func (m *Manager) SavePriceList(ctx context.Context, l *PriceList) (*PriceList, 
 			return nil, fmt.Errorf("%w: tier %q", ErrInvalid, c.TierID)
 		}
 	}
+	var owner *Partner
+	if c.OwnerID != "" {
+		owner, _ = m.Partner(ctx, c.OwnerID)
+	}
 	for id, v := range c.Items {
 		if v < 0 {
 			return nil, fmt.Errorf("%w: a cost can't be negative", ErrInvalid)
 		}
-		if _, err := m.billing.Price(ctx, id); err != nil {
+		price, err := m.billing.Price(ctx, id)
+		if err != nil {
 			return nil, fmt.Errorf("%w: price %q", ErrInvalid, id)
+		}
+		// a distributor sells to its resellers at no less than it pays
+		if owner != nil {
+			if _, own, err := m.Cost(ctx, owner, price, m.now()); err == nil && v < own {
+				return nil, fmt.Errorf("%w: %s can't be below what you pay for it, %s", ErrInvalid, price.Label(),
+					payment.FormatMoney(own, price.Currency))
+			}
 		}
 	}
 	now := m.now()
@@ -900,6 +912,17 @@ func (m *Manager) onCustomerPayment(ctx context.Context, pay *payment.Payment) e
 // InviteReseller is a distributor inviting a reseller of its own: once
 // approved it buys from the distributor (partner bills).
 func (m *Manager) InviteReseller(ctx context.Context, distributorID, email, name string) (*Invite, string, error) {
+	return m.InviteResellerAs(ctx, distributorID, email, name, PartnerBills)
+}
+
+// InviteResellerAs is InviteReseller with how the reseller's customers are
+// billed: PartnerBills (it buys from the distributor and bills them
+// itself) or PartnerPrice (it sets its prices, the platform bills and
+// collects, and the distributor earns its price list less its own cost).
+func (m *Manager) InviteResellerAs(ctx context.Context, distributorID, email, name string, mode BillingMode) (*Invite, string, error) {
+	if mode != PartnerBills && mode != PartnerPrice {
+		return nil, "", fmt.Errorf("%w: a distributor's reseller bills its customers itself or sets its prices", ErrInvalid)
+	}
 	d, err := m.Partner(ctx, distributorID)
 	if err != nil {
 		return nil, "", err
@@ -915,7 +938,7 @@ func (m *Manager) InviteReseller(ctx context.Context, distributorID, email, name
 	}
 	// it buys from the distributor: the offer says so
 	return m.InviteWith(ctx, InviteRequest{Kind: Reseller, Email: email, Name: name, By: d.Name, ParentID: d.ID,
-		Offer: &Offer{BillingMode: PartnerBills}})
+		Offer: &Offer{BillingMode: mode}})
 }
 
 // Resellers lists a distributor's resellers.

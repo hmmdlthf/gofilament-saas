@@ -502,6 +502,19 @@ func TestPartnerBillsScreens(t *testing.T) {
 			shopInvite = i
 		}
 	}
+	// or one that sets its own prices, which we bill
+	a.ok(t, "dist", d.TenantID, "POST", "my-resellers", map[string]any{"email": "own@shop.test", "name": "Own", "billing_mode": "partner_price"})
+	invs, _, _ = m.Invites(ctx, partners.Filter{})
+	for _, i := range invs {
+		if i.Email == "own@shop.test" && (i.Offer == nil || i.Offer.BillingMode != partners.PartnerPrice) {
+			t.Fatalf("own-prices invite %+v", i)
+		}
+	}
+	for _, path := range []string{"partner-commissions", "partner-payouts"} {
+		if code, body := a.call(t, "dist", d.TenantID, "GET", path, nil); code != 200 {
+			t.Fatalf("distributor %s: %d %s", path, code, body)
+		}
+	}
 	if shopInvite == nil || shopInvite.ParentID != d.ID {
 		t.Fatalf("invite %+v", shopInvite)
 	}

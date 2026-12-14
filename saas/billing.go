@@ -684,9 +684,20 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 	// the customer's credit (from downgrades) comes off first
 	if credit := c.Credit[s.Currency]; credit > 0 && draft.Total > 0 {
 		use := min(credit, draft.Total)
+		var costs LineCosts
 		if _, err := b.UpdateCustomer(ctx, c.ID, func(c *Customer) error {
-			if c.Credit[s.Currency] < use {
-				use = c.Credit[s.Currency]
+			have := c.Credit[s.Currency]
+			if have < use {
+				use = have
+			}
+			if cc, ok := c.CreditCosts[s.Currency]; ok && have > 0 {
+				costs = LineCosts{Cost: scale(cc.Cost, use, have), Upstream: scale(cc.Upstream, use, have)}
+				cc.Cost, cc.Upstream = cc.Cost-costs.Cost, cc.Upstream-costs.Upstream
+				if cc.Cost == 0 && cc.Upstream == 0 {
+					delete(c.CreditCosts, s.Currency)
+				} else {
+					c.CreditCosts[s.Currency] = cc
+				}
 			}
 			c.Credit[s.Currency] -= use
 			return nil
@@ -695,7 +706,8 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 		}
 		if use > 0 {
 			if draft, err = b.invoices.UpdateDraft(ictx(ctx), draft.ID, func(inv *invoice.Invoice) error {
-				inv.Lines = append(inv.Lines, invoice.Line{Description: "Credit from earlier plan changes", Amount: -use})
+				inv.Lines = append(inv.Lines, tagCosts(invoice.Line{Description: "Credit from earlier plan changes", Amount: -use},
+					LineCosts{Cost: -costs.Cost, Upstream: -costs.Upstream}))
 				return nil
 			}); err != nil {
 				return nil, err
@@ -964,6 +976,15 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 				c.Credit = map[string]int64{}
 			}
 			c.Credit[s.Currency] += -net
+			// the credit's cost, kept positive like the credit
+			if lc := costsOf(lines); lc.Cost != 0 || lc.Upstream != 0 {
+				if c.CreditCosts == nil {
+					c.CreditCosts = map[string]LineCosts{}
+				}
+				cc := c.CreditCosts[s.Currency]
+				cc.Cost, cc.Upstream = cc.Cost-lc.Cost, cc.Upstream-lc.Upstream
+				c.CreditCosts[s.Currency] = cc
+			}
 			return nil
 		}); err != nil {
 			return nil, err
