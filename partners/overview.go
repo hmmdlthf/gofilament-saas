@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/golaravel/golaravel/pkg/payment"
@@ -103,7 +104,7 @@ func (m *Manager) NeedsAttention(ctx context.Context) ([]Attention, error) {
 		for _, i := range list {
 			if i.CanceledAt.IsZero() && i.UsedAt.IsZero() && now.Before(i.ExpiresAt) && i.ExpiresAt.Sub(now) <= 2*day {
 				out = append(out, Attention{What: AttentionInvitation, InviteID: i.ID, Name: firstOf(i.Name, i.Email),
-					Text: "Invitation unused, expires " + i.ExpiresAt.Format("2 Jan 2006 15:04"), Since: i.CreatedAt})
+					Text: "Unused, expires " + i.ExpiresAt.Format("2 Jan 15:04"), Since: i.CreatedAt})
 			}
 		}
 		if len(list) < 200 {
@@ -115,19 +116,19 @@ func (m *Manager) NeedsAttention(ctx context.Context) ([]Attention, error) {
 		case Applied, UnderReview:
 			if !now.Before(addWorkingDays(p.AppliedAt, r.ReviewWorkingDays)) {
 				out = append(out, Attention{What: AttentionApplication, PartnerID: p.ID, Name: p.Name,
-					Text: fmt.Sprintf("Application waiting %d days", int(now.Sub(p.AppliedAt)/day)), Since: p.AppliedAt})
+					Text: fmt.Sprintf("Waiting %d days", int(now.Sub(p.AppliedAt)/day)), Since: p.AppliedAt})
 			}
 		case Onboarding:
 			if !now.Before(p.ApprovedAt.Add(time.Duration(r.OnboardingStaffDays) * day)) {
 				out = append(out, Attention{What: AttentionOnboarding, PartnerID: p.ID, Name: p.Name,
-					Text: fmt.Sprintf("Onboarding unfinished after %d days", int(now.Sub(p.ApprovedAt)/day)), Since: p.ApprovedAt})
+					Text: fmt.Sprintf("Not finished after %d days", int(now.Sub(p.ApprovedAt)/day)), Since: p.ApprovedAt})
 			}
 		}
 		if p.Status != Applied && p.Status != UnderReview {
 			if why, err := m.Restricted(ctx, p.ID); err != nil {
 				return err
 			} else if why != "" {
-				out = append(out, Attention{What: AttentionAgreement, PartnerID: p.ID, Name: p.Name, Text: "Restricted: " + why,
+				out = append(out, Attention{What: AttentionAgreement, PartnerID: p.ID, Name: p.Name, Text: why,
 					Since: p.ApprovedAt})
 			}
 		}
@@ -180,9 +181,16 @@ func (m *Manager) Timeline(ctx context.Context, partnerID string) ([]TimelineEnt
 	out = append(out, TimelineEntry{At: p.AppliedAt, Text: "Applied"})
 	if !p.ApprovedAt.IsZero() {
 		text := "Approved"
-		if terms := m.OfferText(ctx, p.Kind, &Offer{TierID: p.TierID, Terms: p.Terms, BillingMode: p.BillingMode,
-			ProgramID: p.ProgramID}); terms != "" {
-			text += ": " + terms
+		switch {
+		case len(p.OfferChanges) > 0:
+			text += " with changes to the offer: " + strings.Join(p.OfferChanges, "; ")
+		case p.InviteID != "":
+			text += " as offered"
+		default:
+			if terms := m.OfferText(ctx, p.Kind, &Offer{TierID: p.TierID, Terms: p.Terms, BillingMode: p.BillingMode,
+				ProgramID: p.ProgramID}); terms != "" {
+				text += ": " + terms
+			}
 		}
 		out = append(out, TimelineEntry{At: p.ApprovedAt, Text: text})
 	}

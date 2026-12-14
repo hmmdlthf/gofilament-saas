@@ -89,7 +89,7 @@ func TestTimeline(t *testing.T) {
 		texts = append(texts, x.Text)
 	}
 	joined := strings.Join(texts, " | ")
-	for _, want := range []string{"Invited: ", "15% of monthly fees", "Applied", "Approved", "Accepted Agent agreement (version 1)", "Done: ", "Active"} {
+	for _, want := range []string{"Invited: ", "15% of monthly fees", "Applied", "Approved", "Approved as offered", "Accepted Agent agreement (version 1)", "Done: ", "Active"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("timeline lacks %q: %s", want, joined)
 		}

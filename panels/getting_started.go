@@ -2,7 +2,6 @@ package panels
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/golaravel/gofilament/pkg/filament"
 	"github.com/golaravel/gofilament/pkg/widgets"
@@ -56,7 +55,7 @@ func gettingStarted(m *partners.Manager, o AgentOptions) (*widgets.QuickActionsW
 			if set, err := m.Settings(ctx.GoContext()); err == nil {
 				training = set.TrainingURL
 			}
-			base := strings.TrimRight(ctx.Panel().GetPath(), "/") + "/#/resources/"
+			base := resourceLink(ctx, "")
 			var out []widgets.QuickActionItem
 			for i, s := range list {
 				it := widgets.QuickActionItem{Label: fmt.Sprintf("%d. %s", i+1, s.Label), Icon: "heroicon-arrow-right-circle",
