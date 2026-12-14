@@ -330,6 +330,32 @@ Invoices go to the customer from the platform, at list price. *Pay link* gives t
   - the same ledger accounts, payouts and statements.
 - **Tier reviews.** Margin records count as the reseller's revenue at tier reviews, so its discount grows with its sales.
 
+## 7a. Resellers who set their prices (`partner_price`)
+
+The platform's own resellers can sell at **their own prices** while the platform invoices and collects. Staff choose
+the mode in the offer, at approval or with `SetBillingMode`; customers attributed while a reseller is in it
+(`Attribution.Mode`) stay on it, and later customers follow a change of mode.
+
+- **Wholesale.** Each such reseller has its own price list (`PriceList.PartnerID`), copied from
+  `Settings.WholesaleListID` when it moves to the mode. `Wholesale` is what the platform keeps per unit and period; a
+  price that isn't on the list can't be sold at the reseller's prices. Tiers don't move it.
+- **Prices.** `SetSellPrice(partner, price, amount, setupFee, by)` sets what customers pay before tax, never below
+  wholesale. `Partner.SellPrices` keeps the history; the first one marks the "Your prices" onboarding step done.
+- **Invoices.** `saas.Billing.UsePricer` (registered by `New`) bills those customers at the reseller's price (and
+  setup fee), at least wholesale, tags each priced line with its cost (`saas.LineCost`) and notes "Billed on behalf
+  of …" on the invoice. Gateway-run prices can't be resold.
+- **Notice.** A change reaches an existing customer from its first renewal at least `Settings.PriceNoticeDays`
+  (default 14) later; `EventPriceChanged` fires once per customer with `Event.PriceChange` (old and new price, the
+  renewal it starts from). New customers pay the current price at once. A wholesale rise above a reseller's price
+  raises it to wholesale (`EventFloorRaised` for staff, and the customer notices).
+- **Collections.** A paid invoice earns a `collection` (`Commission.Kind`): the priced lines less their cost, plus the
+  whole setup fee, less the card and gateway fee (`Settings.CollectionFeeRate` and `CollectionFeeFixed`). It is held
+  for `ResellerHoldDays` and paid out like a margin, posting from the "Collected for partners" account. Refunds and
+  credits take back from the reseller first (before tax), up to what it got. `OwedToPartners` totals what is held
+  for all partners.
+- **Screens.** The reseller gets Your prices and Money (collected, on hold, available, paid out, per customer); staff
+  get the Partner's prices settings and "Owed to partners" on the program dashboard.
+
 ## 8. Resellers who bill (`partner_bills`) and distributors
 
 In this mode the partner buys from its seller and bills its own customers. Microsoft CSP (indirect) and 3CX work the same way. The seller is:

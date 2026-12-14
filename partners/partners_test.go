@@ -875,6 +875,10 @@ func (e *env) activeReseller(t *testing.T, name, email string, mode partners.Bil
 	if p.Mode() == partners.PartnerBills {
 		step = partners.StepBilling // it pays rather than gets paid
 	}
+	if p.Mode() == partners.PartnerPrice {
+		// it sets its prices before it can sell: Pro at $120, $300 setup
+		p = must(m.SetSellPrice(ctx, p.ID, e.pro.ID, 12000, 30000, "r1"))
+	}
 	p = must(m.CompleteStep(ctx, p.ID, step, true, "staff"))
 	if p.Status != partners.Active {
 		t.Fatalf("reseller not active: %s", p.Status)

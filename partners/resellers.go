@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,12 +40,15 @@ func (m *Manager) resellerOf(ctx context.Context, partnerID string) (*Partner, e
 
 // SetBillingMode sets how a reseller's customers are billed.
 func (m *Manager) SetBillingMode(ctx context.Context, partnerID string, mode BillingMode, by string) (*Partner, error) {
-	if mode != PlatformBills && mode != PartnerBills {
+	if !validMode(mode) {
 		return nil, fmt.Errorf("%w: billing mode %q", ErrInvalid, mode)
 	}
-	return m.changeTerms(ctx, partnerID, by, func(p *Partner) error {
+	p, err := m.changeTerms(ctx, partnerID, by, func(p *Partner) error {
 		if p.Kind == Agent {
 			return fmt.Errorf("%w: agents don't bill", ErrInvalid)
+		}
+		if mode == PartnerPrice && (p.Kind != Reseller || p.ParentID != "") {
+			return fmt.Errorf("%w: only the platform's own resellers can set their prices", ErrInvalid)
 		}
 		if p.BillingMode != mode {
 			p.BillingMode = mode
@@ -52,6 +56,10 @@ func (m *Manager) SetBillingMode(ctx context.Context, partnerID string, mode Bil
 		}
 		return nil
 	})
+	if err == nil {
+		err = m.ensureWholesale(ctx, p)
+	}
+	return p, err
 }
 
 // ---- invitations and consent -----------------------------------------------------------
@@ -472,6 +480,53 @@ func (m *Manager) marginOn(ctx context.Context, p *Partner, a *Attribution, cust
 		SetupAmount: share(setupBase, int64(rates.Setup), 10000), Status: Pending, Flag: a.Flag, InvoiceDate: issued,
 		CreatedAt: m.now()}
 	c.Amount += c.SetupAmount
+	if c.Amount <= 0 {
+		return nil, nil
+	}
+	c.HoldUntil = c.CreatedAt.AddDate(0, 0, hold)
+	c.Test = m.testInvoice(ctx, inv)
+	return c, nil
+}
+
+// collectionOn is what a paid invoice of a partner-price customer owes its
+// reseller: each priced line less its cost (the wholesale amount), and the
+// whole setup fee, scaled to what was paid, less the collection fee
+// (Settings.CollectionFeeRate and CollectionFeeFixed). Add-ons and other
+// unpriced lines are the platform's.
+func (m *Manager) collectionOn(ctx context.Context, p *Partner, a *Attribution, cust *saas.Customer, inv *invoice.Invoice,
+	issued time.Time, planID string) (*Commission, error) {
+	set, err := m.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var base, cost, setup int64
+	for _, l := range inv.Lines {
+		switch {
+		case l.Meta["fee"] == saas.FeeSetup:
+			setup += l.Net
+		case l.Meta[saas.LineCost] != "":
+			v, err := strconv.ParseInt(l.Meta[saas.LineCost], 10, 64)
+			if err != nil {
+				continue
+			}
+			base += l.Net
+			cost += v
+		}
+	}
+	paid := min(inv.AmountPaid, inv.Total)
+	base, cost, setup = share(base, paid, inv.Total), share(cost, paid, inv.Total), share(max(setup, 0), paid, inv.Total)
+	fee := share(paid, int64(set.CollectionFeeRate), 10000) + set.CollectionFeeFixed[inv.Currency]
+	monthly := max(base-cost, 0)
+	takeM := min(fee, monthly)
+	takeS := min(fee-takeM, setup)
+	hold := set.ResellerHoldDays
+	if hold <= 0 {
+		hold = 30
+	}
+	c := &Commission{ID: newID("col"), Kind: KindCollection, PartnerID: p.ID, TenantID: cust.TenantID, AttributionID: a.ID,
+		TierID: p.tierAt(issued), InvoiceID: inv.ID, InvoiceNumber: inv.Number, PlanID: planID, Currency: inv.Currency,
+		Base: base, Cost: cost, Fee: takeM + takeS, SetupBase: setup, SetupAmount: setup - takeS,
+		Amount: monthly - takeM + setup - takeS, Status: Pending, Flag: a.Flag, InvoiceDate: issued, CreatedAt: m.now()}
 	if c.Amount <= 0 {
 		return nil, nil
 	}

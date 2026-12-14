@@ -561,7 +561,8 @@ func applicationsResource(m *partners.Manager) *filament.BaseResource[*PartnerRo
 }
 
 var billingModes = map[string]string{string(partners.PlatformBills): "We bill the customer; the reseller earns margin",
-	string(partners.PartnerBills): "The reseller buys at its cost and bills its customers"}
+	string(partners.PartnerBills): "The reseller buys at its cost and bills its customers",
+	string(partners.PartnerPrice): "The reseller sets its prices; we bill, keep wholesale and pay it the rest"}
 
 var managedStatuses = []partners.Status{partners.Onboarding, partners.Active, partners.Suspended, partners.Terminated, partners.Rejected}
 
@@ -1876,6 +1877,10 @@ type SettingsRow struct {
 	NotifyEmails   string `json:"notify_emails"`
 	TrainingURL    string `json:"training_url"`
 	ResignDays     int    `json:"resign_days"`
+	WholesaleList  string `json:"wholesale_list_id"`
+	PriceNotice    int    `json:"price_notice_days"`
+	FeeRate        string `json:"collection_fee_rate"`
+	FeeFixed       string `json:"collection_fee_fixed"`
 	StepsJSON      string `json:"steps_json"`
 	// join_<kind> and paused_<kind>
 	PerKind map[string]any `json:"-"`
@@ -1898,7 +1903,8 @@ func settingsRow(m *partners.Manager, s *partners.Settings) *SettingsRow {
 		LastReview: day(s.LastTierReview), PerKind: map[string]any{}, HoldDays: s.ResellerHoldDays, PartnerGrace: s.PartnerGraceDays,
 		CustomerGrace: s.CustomerGraceDays, Immediate: s.AllowImmediateTransfers, MaxAccessDays: s.MaxAccessDays,
 		WhiteLabelAll: s.WhiteLabelForAll, NotifyEmails: strings.Join(s.NotifyEmails, ", "), TrainingURL: s.TrainingURL,
-		ResignDays: s.ResignDays}
+		ResignDays: s.ResignDays, WholesaleList: s.WholesaleListID, PriceNotice: s.PriceNoticeDays,
+		FeeRate: strconv.FormatFloat(float64(s.CollectionFeeRate)/100, 'f', -1, 64), FeeFixed: formatFees(s.CollectionFeeFixed)}
 	var sum []string
 	for _, k := range m.EnabledKinds() {
 		r.PerKind["join_"+string(k)] = string(s.JoinMode(k))
@@ -1951,6 +1957,14 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 				forms.TextInput("notify_emails").Label("Partner team emails").HelperText("New applications are emailed here. Separate with commas."),
 				forms.TextInput("training_url").Label("Training link").HelperText("Shown on partners' Getting started page."),
 				forms.TextInput("resign_days").Label("Days to accept changed terms").Numeric().HelperText("Default 30."),
+			),
+			forms.Section("Partner's prices").Description("Resellers who set their own prices: we bill and collect, keep the wholesale amount and pay them the rest.").
+				Columns(2).Schema(
+				help(forms.Select("wholesale_list_id").Label("Wholesale price list").OptionsUsing(platformLists(m)),
+					"Copied to each reseller's own list when it moves to its own prices."),
+				forms.TextInput("price_notice_days").Label("Notice of a price change (days)").Numeric().HelperText("Default 14."),
+				forms.TextInput("collection_fee_rate").Label("Card and gateway fee (%)").HelperText("Taken from what we collect for them, e.g. 2.9."),
+				forms.TextInput("collection_fee_fixed").Label("Plus per payment").HelperText("e.g. USD 0.30, EUR 0.25"),
 			),
 			forms.Section("Reviews").Columns(3).Schema(
 				forms.TextInput("reapply_days").Label("Days before a rejected applicant can reapply").Numeric(),
@@ -2014,6 +2028,21 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 			}
 			s.TrainingURL = strings.TrimSpace(str(data["training_url"]))
 			s.ResignDays, _ = strconv.Atoi(str(data["resign_days"]))
+			s.WholesaleListID = str(data["wholesale_list_id"])
+			s.PriceNoticeDays, _ = strconv.Atoi(str(data["price_notice_days"]))
+			s.CollectionFeeRate = 0
+			if v := strings.TrimSpace(strings.TrimSuffix(str(data["collection_fee_rate"]), "%")); v != "" {
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil || f < 0 || f > 100 {
+					return pFieldErr("collection_fee_rate", errors.New("enter a percentage, e.g. 2.9"))
+				}
+				s.CollectionFeeRate = int(f*100 + 0.5)
+			}
+			fixed, err := parseFees(str(data["collection_fee_fixed"]))
+			if err != nil {
+				return pFieldErr("collection_fee_fixed", err)
+			}
+			s.CollectionFeeFixed = fixed
 			return nil
 		})
 		if err != nil {
@@ -2045,6 +2074,7 @@ func partnersWidget(m *partners.Manager) *widgets.StatsOverviewWidget {
 		_, active, _ := m.Partners(c, partners.PartnerQuery{Status: partners.Active, PerPage: 1})
 		_, onb, _ := m.Partners(c, partners.PartnerQuery{Status: partners.Onboarding, PerPage: 1})
 		_, pending, _ := m.Commissions(c, partners.CommissionQuery{Status: partners.Pending, PerPage: 1})
+		held, _ := m.OwedToPartners(c)
 		owed := map[string]int64{}
 		if due, err := m.DuePayouts(c); err == nil {
 			for _, d := range due {
@@ -2056,6 +2086,7 @@ func partnersWidget(m *partners.Manager) *widgets.StatsOverviewWidget {
 			*widgets.NewStat("Active partners", strconv.Itoa(active)).Description(fmt.Sprintf("%d onboarding", onb)).Color("success"),
 			*widgets.NewStat("Commissions on hold", strconv.Itoa(pending)).Description("Approved when the hold ends"),
 			*widgets.NewStat("Payouts due", moneyList(owed)).Description("At or above the threshold").Color("info"),
+			*widgets.NewStat("Owed to partners", moneyList(held)).Description("On hold and payable, collections included"),
 		}
 	}).Span(3).Key("partners-program")
 }

@@ -102,7 +102,7 @@ func (m *Manager) cleanOffer(ctx context.Context, kind Kind, o *Offer) (*Offer, 
 	}
 	switch c.BillingMode {
 	case "":
-	case PlatformBills, PartnerBills:
+	case PlatformBills, PartnerBills, PartnerPrice:
 		if kind == Agent {
 			return nil, fmt.Errorf("%w: agents have no billing mode", ErrInvalid)
 		}
@@ -232,6 +232,9 @@ func (m *Manager) OfferText(ctx context.Context, kind Kind, o *Offer) string {
 		return both("You'd earn", " from the customers you refer,")
 	case kind == Reseller && mode == PlatformBills:
 		return both("You'd keep", " as your margin,") + " We bill your customers."
+	case kind == Reseller && mode == PartnerPrice:
+		return "You'd set your own setup fee and monthly prices. We bill and collect from your customers, keep a fixed " +
+			"wholesale amount each month and pay you the rest, the whole setup fee included."
 	case kind == Reseller:
 		return fmt.Sprintf("You'd buy at %s off our monthly prices and bill your customers yourself, at your own prices, %s.",
 			pct(r.Monthly), on)
@@ -278,7 +281,8 @@ func (m *Manager) offerChanges(ctx context.Context, kind Kind, offer, got *Offer
 		return o.BillingMode
 	}
 	if kind == Reseller && mode(offer) != mode(got) {
-		words := map[BillingMode]string{PlatformBills: "we bill your customers", PartnerBills: "you bill your customers"}
+		words := map[BillingMode]string{PlatformBills: "we bill your customers", PartnerBills: "you bill your customers",
+			PartnerPrice: "we bill your customers at your prices"}
 		out = append(out, "Billing: "+words[mode(offer)]+" → "+words[mode(got)])
 	}
 	return out

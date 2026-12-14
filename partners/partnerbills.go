@@ -87,7 +87,11 @@ func (m *Manager) SavePriceList(ctx context.Context, l *PriceList) (*PriceList, 
 		return nil, fmt.Errorf("%w: a price list's owner can't change", ErrInvalid)
 	}
 	c.CreatedAt, c.Version = prev.CreatedAt, prev.Version
-	return &c, m.save(ctx, &c)
+	if err := m.save(ctx, &c); err != nil {
+		return nil, err
+	}
+	m.checkFloors(ctx, &c)
+	return &c, nil
 }
 
 // PriceList returns a price list.

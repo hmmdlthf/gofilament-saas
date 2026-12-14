@@ -161,6 +161,9 @@ type Partner struct {
 	// Prices are what a partner-billed reseller charges its customers, per
 	// price id (per unit and period); unset prices sell at list price.
 	Prices map[string]int64 `json:"prices,omitempty"`
+	// SellPrices are a partner-price reseller's prices by price id, oldest
+	// first (SetSellPrice).
+	SellPrices map[string][]SellPrice `json:"sell_prices,omitempty"`
 	// GatewayID is the gateway the reseller's customers pay its invoices
 	// through (pkg/payment, in the reseller's tenant scope).
 	GatewayID string `json:"gateway_id,omitempty"`
@@ -255,7 +258,38 @@ const (
 	// PartnerBills: the reseller buys at partner cost and invoices its
 	// customers itself (a later phase).
 	PartnerBills BillingMode = "partner_bills"
+	// PartnerPrice: the reseller sets its own prices (SetSellPrice); the
+	// platform invoices and collects at them, keeps the reseller's
+	// wholesale amount and owes it the rest, setup fees included.
+	PartnerPrice BillingMode = "partner_price"
 )
+
+// validMode reports whether m is a reseller billing mode.
+func validMode(m BillingMode) bool {
+	return m == PlatformBills || m == PartnerBills || m == PartnerPrice
+}
+
+// SellPrice is one of a partner-price reseller's prices, from At.
+type SellPrice struct {
+	// Amount per unit and period, and the setup fee, in minor units of the
+	// price's currency, before tax.
+	Amount   int64     `json:"amount"`
+	SetupFee int64     `json:"setup_fee"`
+	At       time.Time `json:"at"`
+	By       string    `json:"by,omitempty"`
+}
+
+// PriceChange is a partner price change as one customer meets it.
+type PriceChange struct {
+	TenantID       string
+	SubscriptionID string
+	PriceID        string
+	Currency       string
+	// From and To are per unit and period; Starts is the renewal it
+	// applies from.
+	From, To int64
+	Starts   time.Time
+}
 
 // PayBy is how a partner pays its statements.
 type PayBy string
@@ -317,6 +351,8 @@ const (
 	StepGateway       = "gateway"
 	StepTraining      = "training"
 	StepFirstCustomer = "first_customer"
+	// StepPrices: a partner-price reseller set its prices.
+	StepPrices = "prices"
 )
 
 // Step is an onboarding checklist step.
@@ -380,9 +416,20 @@ type Settings struct {
 	TrainingURL string `json:"training_url,omitempty"`
 	// ResignDays is how long a partner has to accept an agreement for
 	// changed terms (default 30).
-	ResignDays int       `json:"resign_days,omitempty"`
-	UpdatedAt  time.Time `json:"updated_at"`
-	Version    int       `json:"version"`
+	ResignDays int `json:"resign_days,omitempty"`
+	// WholesaleListID is the price list copied to a partner-price
+	// reseller's own list when it moves to that mode.
+	WholesaleListID string `json:"wholesale_list_id,omitempty"`
+	// PriceNoticeDays is how long before a partner's price change reaches
+	// an existing customer (default 14).
+	PriceNoticeDays int `json:"price_notice_days,omitempty"`
+	// CollectionFeeRate (basis points) and CollectionFeeFixed (per payment,
+	// per currency) are the card and gateway fees taken from what is
+	// collected for a partner-price reseller.
+	CollectionFeeRate  int              `json:"collection_fee_rate,omitempty"`
+	CollectionFeeFixed map[string]int64 `json:"collection_fee_fixed,omitempty"`
+	UpdatedAt          time.Time        `json:"updated_at"`
+	Version            int              `json:"version"`
 }
 
 // DefaultSteps are the onboarding steps of a kind when Settings has none.
@@ -673,9 +720,12 @@ type Attribution struct {
 	// the partner); its commissions wait for staff to approve them.
 	Flag string `json:"flag,omitempty"`
 	// CustomerLabel is a privacy-safe name shown to the partner.
-	CustomerLabel string    `json:"customer_label,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	Version       int       `json:"version"`
+	CustomerLabel string `json:"customer_label,omitempty"`
+	// Mode is the reseller's billing mode when the customer was attributed:
+	// customers stay on the mode they were sold under.
+	Mode      BillingMode `json:"mode,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
+	Version   int         `json:"version"`
 }
 
 // Live reports whether the attribution is current.
@@ -714,6 +764,10 @@ const (
 	// KindMargin is a platform-bills reseller's margin: list price less its
 	// partner cost (the tier discount).
 	KindMargin CommissionKind = "margin"
+	// KindCollection is what the platform collected for a partner-price
+	// reseller: its customers' payments less the wholesale amount and the
+	// collection fee, the whole setup fee included.
+	KindCollection CommissionKind = "collection"
 )
 
 // Commission is what a partner earns on one paid customer invoice: an
@@ -737,13 +791,17 @@ type Commission struct {
 	// part included.
 	Base int64 `json:"base"`
 	// Rate (basis points) for percent rules.
-	Rate        int              `json:"rate,omitempty"`
-	SetupBase   int64            `json:"setup_base,omitempty"`
-	SetupRate   int              `json:"setup_rate,omitempty"`
-	SetupAmount int64            `json:"setup_amount,omitempty"`
-	Amount      int64            `json:"amount"`
-	Status      CommissionStatus `json:"status"`
-	Flag        string           `json:"flag,omitempty"`
+	Rate        int   `json:"rate,omitempty"`
+	SetupBase   int64 `json:"setup_base,omitempty"`
+	SetupRate   int   `json:"setup_rate,omitempty"`
+	SetupAmount int64 `json:"setup_amount,omitempty"`
+	Amount      int64 `json:"amount"`
+	// Cost is the wholesale amount kept from a collection's Base, and Fee
+	// the card and gateway fee taken from it.
+	Cost   int64            `json:"cost,omitempty"`
+	Fee    int64            `json:"fee,omitempty"`
+	Status CommissionStatus `json:"status"`
+	Flag   string           `json:"flag,omitempty"`
 	// Test is set when the invoice was paid in test (sandbox) mode; test
 	// commissions don't count toward tiers.
 	Test      bool       `json:"test,omitempty"`
@@ -771,8 +829,11 @@ func (c *Commission) Net() int64 { return c.Amount - c.Reversed() }
 
 // Label is "Commission" or "Margin".
 func (c *Commission) Label() string {
-	if c.Kind == KindMargin {
+	switch c.Kind {
+	case KindMargin:
 		return "Margin"
+	case KindCollection:
+		return "Collected for you"
 	}
 	return "Commission"
 }
@@ -1100,6 +1161,8 @@ type Event struct {
 	Tier        *Tier
 	EffectiveAt time.Time
 	Partners    []*Partner
+	// PriceChange is set on EventPriceChanged.
+	PriceChange *PriceChange
 }
 
 // Events fired on Options.Events. Every status change fires
@@ -1114,7 +1177,14 @@ const (
 	// EventTermsProposed: a partner must accept an agreement for changed
 	// terms (Event.Agreement) by its deadline. Reason "applied" or
 	// "withdrawn" on EventPartnerUpdated ends it.
-	EventTermsProposed      = "partners.terms.proposed"
+	EventTermsProposed = "partners.terms.proposed"
+	// EventPriceChanged: a partner-price reseller's price change reaches a
+	// customer from Event.PriceChange.Starts (fired when the change is
+	// made, once per customer, for the app to email).
+	EventPriceChanged = "partners.price.changed"
+	// EventFloorRaised: a wholesale amount rose above a reseller's price;
+	// the price was raised to it (Event.Reason names the price).
+	EventFloorRaised        = "partners.price.floor_raised"
 	EventAttributed         = "partners.attribution.created"
 	EventAttributionEnded   = "partners.attribution.ended"
 	EventAttributionRefused = "partners.attribution.refused"

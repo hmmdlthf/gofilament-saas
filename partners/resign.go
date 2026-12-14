@@ -142,6 +142,9 @@ func (m *Manager) applyProposal(ctx context.Context, partnerID, agreementID, by 
 	if err != nil {
 		return err
 	}
+	if err := m.ensureWholesale(ctx, p); err != nil {
+		m.log.Error("partners: wholesale price list", "partner", p.ID, "error", err)
+	}
 	m.dispatch(EventPartnerUpdated, Event{Partner: p, Reason: "applied"})
 	return nil
 }
