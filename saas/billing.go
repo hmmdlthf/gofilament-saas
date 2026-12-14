@@ -86,6 +86,8 @@ type Billing struct {
 	setupWindow time.Duration
 	// beforeRenewal hooks run before a period is renewed (BeforeRenewal).
 	beforeRenewal []func(ctx context.Context, s *Subscription)
+	// pricer overrides what subscriptions pay (UsePricer).
+	pricer PriceFunc
 }
 
 // BeforeRenewal registers fn to run before each renewal, with the
@@ -608,6 +610,7 @@ func (b *Billing) periodInvoice(ctx context.Context, s *Subscription, c *Custome
 	if b.tax != nil {
 		tax = b.tax(ctx, c)
 	}
+	price, over, overridden := b.priced(ctx, s, price, from)
 	desc := plan.Name
 	if price.PerSeat && qty > 1 {
 		desc += fmt.Sprintf(" (%d seats)", qty)
@@ -621,6 +624,7 @@ func (b *Billing) periodInvoice(ctx context.Context, s *Subscription, c *Custome
 		lines[0].UnitAmount, lines[0].Amount = 0, 0
 		lines[0].Quantity = 1
 	}
+	lines[0] = costLine(lines[0], lines[0].UnitAmount*lines[0].Quantity, over, overridden)
 	lines = append(lines, b.subscriptionAddonLines(ctx, s, plan, price, from, to, tax)...)
 	lines = append(lines, extra...)
 	// a setup fee is due on a subscription's first invoice and on a renewal
@@ -672,7 +676,7 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 		c = fresh
 	}
 	draft, err := b.invoices.CreateDraft(ictx(ctx), invoice.Invoice{IssuerID: b.issuer, Currency: s.Currency,
-		Customer: c.party(), Ref: ref, Lines: lines,
+		Customer: c.party(), Ref: ref, Lines: lines, Notes: b.priceNote(ctx, s),
 		Meta: map[string]string{"saas_subscription": s.ID, "saas_customer": c.ID}})
 	if err != nil {
 		return nil, err
@@ -880,6 +884,8 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 		return b.startGateway(ctx, s, c, next, plan, req.SuccessURL, req.CancelURL, true, qty)
 	}
 	now := b.now()
+	old, oldOver, oldOK := b.priced(ctx, s, old, now)
+	next, nextOver, nextOK := b.priced(ctx, s, next, now)
 	oldTotal, newTotal := old.total(s.Quantity), next.total(qty)
 	sameInterval := old.Interval == next.Interval && max(old.IntervalCount, 1) == max(next.IntervalCount, 1)
 	later := newTotal < oldTotal && sameInterval // downgrades wait by default
@@ -930,8 +936,8 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 	periodStart, periodEnd := s.CurrentPeriodStart, s.CurrentPeriodEnd
 	var lines []invoice.Line
 	if credit > 0 {
-		lines = append(lines, invoice.Line{Description: "Unused time on " + b.planName(ctx, s.PlanID), Amount: -credit,
-			PeriodStart: now, PeriodEnd: periodEnd})
+		lines = append(lines, costLine(invoice.Line{Description: "Unused time on " + b.planName(ctx, s.PlanID), Amount: -credit,
+			PeriodStart: now, PeriodEnd: periodEnd}, -credit, oldOver, oldOK))
 	}
 	var tax *invoice.Tax
 	if b.tax != nil {
@@ -939,13 +945,13 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 	}
 	if sameInterval {
 		if charge := int64(math.Round(float64(newTotal) * frac)); charge > 0 {
-			lines = append(lines, invoice.Line{Description: "Remaining time on " + plan.Name, Amount: charge, Tax: tax,
-				PeriodStart: now, PeriodEnd: periodEnd, Ref: "price:" + next.ID})
+			lines = append(lines, costLine(invoice.Line{Description: "Remaining time on " + plan.Name, Amount: charge, Tax: tax,
+				PeriodStart: now, PeriodEnd: periodEnd, Ref: "price:" + next.ID}, charge, nextOver, nextOK))
 		}
 	} else {
 		periodStart, periodEnd = now, advance(now, next)
-		lines = append(lines, invoice.Line{Description: plan.Name, Amount: newTotal, Tax: tax,
-			PeriodStart: periodStart, PeriodEnd: periodEnd, Ref: "price:" + next.ID})
+		lines = append(lines, costLine(invoice.Line{Description: plan.Name, Amount: newTotal, Tax: tax,
+			PeriodStart: periodStart, PeriodEnd: periodEnd, Ref: "price:" + next.ID}, newTotal, nextOver, nextOK))
 	}
 	var net int64
 	for _, l := range lines {
