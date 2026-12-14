@@ -118,12 +118,24 @@ Mail is sent from events, the same way as the rest of the app. The module fires 
   - invitation only (the default);
   - open sign-up through `/partners/apply/{kind}`;
   - or both.
-- **Invitations** (`Invite`, or the *Invitations* screen) make a link with a token. The application form fills in the invited email.
+- **Invitations** (`InviteWith`, or the *Invitations* screen) make a link with a token. An invitation can carry an
+  **offer** (`Offer`): a starting tier, fixed rates or tier terms, a reseller's billing mode, an agent's program, and a
+  personal note. `OfferText` says it in words ("You'd earn 40% of setup fees and 20% of monthly fees ..."). The
+  *Invitations* screen shows each one's state (`InviteState`: sent, applied, approved, rejected, expired, canceled),
+  and can *Resend* it (a new expiry, `Sends` counts) or *Cancel* it.
+- **The application page** shows the offer and note, what happens next, and fixes the email to the invited one.
+  `Options.RenderApply` renders it in the app's own look from an `ApplyPage`; the form posts back to the same address.
 - **The form** asks for the company, contact, email, phone, country, website and tax ID, plus extra fields per kind (*Program settings → Extra application fields*). It also accepts JSON (`POST /partners/apply/agent` with `Content-Type: application/json`).
-- **The review queue** (*Applications*) shows:
-  - the applicant's answers;
+- **The review queue** (*Applications*) lists the oldest first, with how long each has waited, and shows:
+  - the applicant's answers, and the invitation's offer and note;
   - possible duplicates: the same email domain (free mail domains ignored), tax ID or payout account as an existing partner.
-- **Staff actions:** *Start review*, *Approve* (pick the starting tier and, for agents, the program) or *Reject* (a reason is required).
+- **Staff actions:** *Start review*, *Approve* or *Reject*.
+  - *Approve*: blank fields keep the invitation's offer; whatever differs from it is recorded in
+    `Partner.OfferChanges` ("Monthly rate: 20% → 18%") for the approval email. Without an invitation, blank means the
+    kind's lowest tier and the default program.
+  - *Reject* needs a reason; *Show the reason to the applicant* sets `Partner.RejectShared` (`RejectWith`).
+- **Partner team emails** (*Program settings → Onboarding*, `Settings.NotifyEmails`) are where the app sends new
+  applications. The applied event carries the invitation (`Event.Invite`).
 - **After a rejection** the same email can apply again after *reapply days* (default 30).
 - **Statuses:** `applied → under_review → onboarding → active`, or `rejected`. Later a partner can be `suspended` (and reactivated) or `terminated`.
 
@@ -138,6 +150,10 @@ After approval the partner works through a checklist. *Program settings → Onbo
 | `payout_account` | the linked golaravel payout account is `active`. For manual bank details, staff mark the step done. |
 | `billing`, `gateway`, `training` | staff mark them done |
 | `first_customer` | the partner has a customer (automatic) |
+
+While onboarding, the partner panel's dashboard opens on **Getting started**: each step with its state and a link to
+the screen it is done on (training links to *Program settings → Training link*), and a bar of the required steps done.
+It disappears once the partner is active.
 
 When every required step is done, the partner becomes `active`. Only active partners take new referrals. Payouts need the payout account step.
 
@@ -164,6 +180,12 @@ When every required step is done, the partner becomes `active`. Only active part
   - the path of a stored copy, when `Options.Archive` is set.
   
   Records are never deleted. Staff can countersign.
+- **Re-signing changed terms.** When staff change the fixed rates (`SetTerms`) or billing mode (`SetBillingMode`) of a
+  partner that has accepted an agreement, the change becomes a `Partner.Proposal`: a required copy of the partner's
+  agreement, for that partner only and rendered with the new rates, to accept within *Days to accept changed terms*
+  (`Settings.ResignDays`, default 30). `EventTermsProposed` carries it for the app to email. Accepting applies the
+  change; after the deadline the partner is restricted until it does. *Withdraw proposed terms*
+  (`WithdrawProposal`) drops it. Partners that haven't signed anything get the change at once.
 
 ## 5. Tiers
 

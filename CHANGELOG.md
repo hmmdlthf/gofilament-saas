@@ -4,6 +4,25 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- **Offers on invitations** (`partners`): `InviteWith(InviteRequest)` with an `Offer` (tier, fixed terms, billing mode,
+  program, note); `OfferText` / `OfferRates` describe it. Invitations can be resent (`ResendInvite`, fires
+  `EventInvited` with Reason "resent") and canceled (`CancelInvite`); `InviteState` says where each one is.
+- **Application page**: shows the offer, the note and what happens next; the email is the invitation's.
+  `Options.RenderApply` renders it in the app's look from an exported `ApplyPage`.
+- **Approval from the offer**: `ApproveRequest.TermsKind` and `Terms`; blank choices take the invitation's offer and
+  `Partner.OfferChanges` lists what changed. `RejectWith(RejectRequest{Reason, Share})` and `Partner.RejectShared`.
+- Applications list oldest first with how long they've waited (`PartnerQuery.Oldest`).
+- `Settings.NotifyEmails`, `TrainingURL`, `ResignDays`; the applied event carries `Event.Invite`.
+- **Getting started** (`panels`): the partner dashboard lists the onboarding steps with links while onboarding.
+- **Re-signing**: a signed partner's changed terms or billing mode become `Partner.Proposal` with a partner-only
+  required agreement (`Agreement.Resign`) to accept by a deadline; accepting applies it, `WithdrawProposal` drops it.
+  `EventTermsProposed` with `Event.Agreement`.
+
+### Changed
+- `SetTerms` and `SetBillingMode` propose the change instead of applying it when the partner has accepted an
+  agreement. `Reject` now shares the reason with the applicant (as before, by email from the app).
+
 ## [v0.13.0] - 2026-12-14
 
 ### Added
