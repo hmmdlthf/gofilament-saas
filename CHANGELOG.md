@@ -4,6 +4,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+## [v0.17.0] - 2026-12-14
+
 ### Added
 - Distributors' resellers can set their own prices (`InviteResellerAs`, or staff at approval). Their wholesale amount
   is the distributor's price list; the distributor earns that less its own cost on each paid invoice (`KindSupply`,
