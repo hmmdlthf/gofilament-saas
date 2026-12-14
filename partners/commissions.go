@@ -663,6 +663,7 @@ type DueResult struct {
 	Suspended     int
 	Transfers     int
 	AccessExpired int
+	Reminders     int
 }
 
 // RunDue approves commissions whose hold ended, issues last month's partner
@@ -698,6 +699,9 @@ func (m *Manager) RunDue(ctx context.Context) (DueResult, error) {
 		return r, err
 	}
 	m.retryDomains(ctx)
+	if r.Reminders, err = m.SendReminders(ctx); err != nil {
+		return r, err
+	}
 	r.TiersReviewed, err = m.ReviewTiers(ctx, false)
 	return r, err
 }

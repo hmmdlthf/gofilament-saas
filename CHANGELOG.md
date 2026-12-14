@@ -4,6 +4,14 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- **Onboarding reminders** (`partners`): `SendReminders`, run by `RunDue`, fires `EventInviteReminder` (unused,
+  expiring), `EventReviewReminder` (application waiting, working days), `EventOnboardingReminder` (to the partner
+  with the steps left; to staff after 14 days) and `EventAgreementReminder` (before a required agreement's deadline),
+  each once (`Invite.Reminded`, `Partner.Reminded`), with `Event.Reminder`. Timings in `Settings.Reminders`.
+- **Overview**: `Funnel`, `NeedsAttention` and `Timeline`; the program dashboard shows a 90-day funnel and Needs
+  attention, the partner page a timeline, and settings get a Reminders section.
+
 ## [v0.15.0] - 2026-12-14
 
 ### Added

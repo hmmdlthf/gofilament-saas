@@ -44,6 +44,10 @@ type PartnerAdminResources struct {
 	// PayoutBatches are there with agents or resellers.
 	PayoutBatches *filament.BaseResource[*PayoutBatchRow]
 	Dashboard     *widgets.StatsOverviewWidget
+	// Funnel and Attention are the program dashboard's joining funnel
+	// (90 days) and Needs attention list.
+	Funnel    *widgets.TableWidget
+	Attention *widgets.TableWidget
 }
 
 // PartnersAdmin adds the partner program screens to the super admin panel:
@@ -54,7 +58,7 @@ func PartnersAdmin(p *filament.Panel, m *partners.Manager) PartnerAdminResources
 	r := PartnerAdminResources{Applications: applicationsResource(m), Partners: partnersResource(m), Invites: invitesResource(m),
 		Tiers: tiersResource(m), Agreements: agreementsResource(m), Acceptances: acceptancesResource(m),
 		Commissions: commissionsResource(m, ""), Payouts: payoutsResource(m, ""), Settings: settingsResource(m),
-		Dashboard: partnersWidget(m)}
+		Dashboard: partnersWidget(m), Funnel: funnelWidget(m), Attention: attentionWidget(m)}
 	p.Resource(r.Applications).Resource(r.Partners).Resource(r.Invites).Resource(r.Tiers).Resource(r.Agreements).
 		Resource(r.Acceptances)
 	if m.Enabled(partners.Agent) {
@@ -76,7 +80,7 @@ func PartnersAdmin(p *filament.Panel, m *partners.Manager) PartnerAdminResources
 		r.Transfers, r.Access = transfersResource(m), accessResource(m)
 		p.Resource(r.Transfers).Resource(r.Access)
 	}
-	p.Widgets(r.Dashboard)
+	p.Widgets(r.Dashboard, r.Attention, r.Funnel)
 	return r
 }
 
@@ -228,6 +232,7 @@ type PartnerRow struct {
 	Duplicates    string            `json:"duplicates"`
 	FieldsText    string            `json:"fields_text"`
 	LogText       string            `json:"log_text"`
+	TimelineText  string            `json:"timeline_text"`
 	PinText       string            `json:"pin_text"`
 	Restricted    string            `json:"restricted"`
 	VarsData      map[string]string `json:"vars_data,omitempty"`
@@ -409,6 +414,17 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 		ll = append(ll, line)
 	}
 	row.LogText = strings.Join(ll, "\n")
+	if tl, err := m.Timeline(ctx, p.ID); err == nil {
+		var lines []string
+		for _, x := range tl {
+			line := x.At.Format("2006-01-02 15:04") + "  " + x.Text
+			if x.By != "" {
+				line += " — " + x.By
+			}
+			lines = append(lines, line)
+		}
+		row.TimelineText = strings.Join(lines, "\n")
+	}
 	row.Restricted, _ = m.Restricted(ctx, p.ID)
 	if p.Kind == partners.Agent || p.Mode() == partners.PlatformBills {
 		row.RatesText = ratesText(ctx, m, p)
@@ -470,6 +486,7 @@ func partnerInfolist(i *infolists.Infolist) *infolists.Infolist {
 			infolists.TextEntry("balance_text").Label("Balance"),
 			infolists.TextEntry("payout_account_id").Label("Payout account"),
 		),
+		infolists.Section("Timeline").Schema(infolists.TextEntry("timeline_text").Label("")),
 		infolists.Section("History").Schema(infolists.TextEntry("log_text").Label("")),
 	)
 }
@@ -1882,6 +1899,13 @@ type SettingsRow struct {
 	FeeRate        string `json:"collection_fee_rate"`
 	FeeFixed       string `json:"collection_fee_fixed"`
 	StepsJSON      string `json:"steps_json"`
+	RemindOff      bool   `json:"reminders_off"`
+	RemindUnused   int    `json:"remind_invite_unused"`
+	RemindExpiry   int    `json:"remind_invite_expiry"`
+	RemindReview   int    `json:"remind_review"`
+	RemindOnboard  string `json:"remind_onboarding"`
+	RemindStaff    int    `json:"remind_onboarding_staff"`
+	RemindAgree    string `json:"remind_agreement"`
 	// join_<kind> and paused_<kind>
 	PerKind map[string]any `json:"-"`
 }
@@ -1904,7 +1928,10 @@ func settingsRow(m *partners.Manager, s *partners.Settings) *SettingsRow {
 		CustomerGrace: s.CustomerGraceDays, Immediate: s.AllowImmediateTransfers, MaxAccessDays: s.MaxAccessDays,
 		WhiteLabelAll: s.WhiteLabelForAll, NotifyEmails: strings.Join(s.NotifyEmails, ", "), TrainingURL: s.TrainingURL,
 		ResignDays: s.ResignDays, WholesaleList: s.WholesaleListID, PriceNotice: s.PriceNoticeDays,
-		FeeRate: strconv.FormatFloat(float64(s.CollectionFeeRate)/100, 'f', -1, 64), FeeFixed: formatFees(s.CollectionFeeFixed)}
+		FeeRate: strconv.FormatFloat(float64(s.CollectionFeeRate)/100, 'f', -1, 64), FeeFixed: formatFees(s.CollectionFeeFixed),
+		RemindOff: s.Reminders.Off, RemindUnused: s.Reminders.InviteUnusedDays, RemindExpiry: s.Reminders.InviteExpiryDays,
+		RemindReview: s.Reminders.ReviewWorkingDays, RemindOnboard: joinDays(s.Reminders.OnboardingDays),
+		RemindStaff: s.Reminders.OnboardingStaffDays, RemindAgree: joinDays(s.Reminders.AgreementDays)}
 	var sum []string
 	for _, k := range m.EnabledKinds() {
 		r.PerKind["join_"+string(k)] = string(s.JoinMode(k))
@@ -1965,6 +1992,16 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 				forms.TextInput("price_notice_days").Label("Notice of a price change (days)").Numeric().HelperText("Default 14."),
 				forms.TextInput("collection_fee_rate").Label("Card and gateway fee (%)").HelperText("Taken from what we collect for them, e.g. 2.9."),
 				forms.TextInput("collection_fee_fixed").Label("Plus per payment").HelperText("e.g. USD 0.30, EUR 0.25"),
+			),
+			forms.Section("Reminders").Description("Emails when joining stalls. Each goes once; blank fields take the defaults.").
+				Columns(3).Schema(
+				forms.Toggle("reminders_off").Label("Send no reminders"),
+				forms.TextInput("remind_invite_unused").Label("Unused invitation after (days)").Numeric().HelperText("To the invitee. Default 3."),
+				forms.TextInput("remind_invite_expiry").Label("Before an invitation expires (days)").Numeric().HelperText("Default 1."),
+				forms.TextInput("remind_review").Label("Application waiting (working days)").Numeric().HelperText("To the partner team. Default 2."),
+				forms.TextInput("remind_onboarding").Label("Onboarding unfinished after (days)").HelperText("To the partner. Default 3, 7."),
+				forms.TextInput("remind_onboarding_staff").Label("Tell the partner team after (days)").Numeric().HelperText("Default 14."),
+				forms.TextInput("remind_agreement").Label("Before an agreement is due (days)").HelperText("To the partner. Default 7, 1."),
 			),
 			forms.Section("Reviews").Columns(3).Schema(
 				forms.TextInput("reapply_days").Label("Days before a rejected applicant can reapply").Numeric(),
@@ -2030,6 +2067,19 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 			s.ResignDays, _ = strconv.Atoi(str(data["resign_days"]))
 			s.WholesaleListID = str(data["wholesale_list_id"])
 			s.PriceNoticeDays, _ = strconv.Atoi(str(data["price_notice_days"]))
+			rem := partners.ReminderTimes{Off: truthy(data["reminders_off"])}
+			rem.InviteUnusedDays, _ = strconv.Atoi(str(data["remind_invite_unused"]))
+			rem.InviteExpiryDays, _ = strconv.Atoi(str(data["remind_invite_expiry"]))
+			rem.ReviewWorkingDays, _ = strconv.Atoi(str(data["remind_review"]))
+			rem.OnboardingStaffDays, _ = strconv.Atoi(str(data["remind_onboarding_staff"]))
+			var err error
+			if rem.OnboardingDays, err = parseDays(str(data["remind_onboarding"])); err != nil {
+				return pFieldErr("remind_onboarding", err)
+			}
+			if rem.AgreementDays, err = parseDays(str(data["remind_agreement"])); err != nil {
+				return pFieldErr("remind_agreement", err)
+			}
+			s.Reminders = rem
 			s.CollectionFeeRate = 0
 			if v := strings.TrimSpace(strings.TrimSuffix(str(data["collection_fee_rate"]), "%")); v != "" {
 				f, err := strconv.ParseFloat(v, 64)

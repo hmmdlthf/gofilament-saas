@@ -157,6 +157,25 @@ It disappears once the partner is active.
 
 When every required step is done, the partner becomes `active`. Only active partners take new referrals. Payouts need the payout account step.
 
+### Reminders and the overview
+
+`RunDue` also calls `SendReminders`, which fires one event per reminder; the app writes the emails:
+
+| Event | When (defaults, `Settings.Reminders`) | To |
+|---|---|---|
+| `EventInviteReminder` | an invitation unused after 3 days; 1 day before it expires (again after a resend) | the invitee (`Event.Link`) |
+| `EventReviewReminder` | an application waiting 2 working days | the partner team |
+| `EventOnboardingReminder` | onboarding unfinished 3 and 7 days after approval (`Reminder.Steps` are what's left); 14 days (`Reminder.Staff`) | the partner; the partner team |
+| `EventAgreementReminder` | a required agreement not accepted 7 and 1 days before its deadline | the partner |
+
+Each reminder is recorded on the invitation or partner (`Reminded`) and goes once. One whose moment passed more than
+two days ago is skipped, so turning reminders on doesn't send old ones. `Reminders.Off` stops them all.
+
+`Funnel(since)` counts invited, applied, approved and active per kind; `NeedsAttention` lists applications and
+onboarding past those times, invitations expiring within two days, agreements past their deadline and negative
+balances; `Timeline(partner)` is how a partner joined. The program dashboard shows the funnel (90 days) and Needs
+attention, and each partner's page its timeline.
+
 ## 4. Agreements
 
 - **Versions.** Each kind has its documents (`key`: `partner` is the one needed for onboarding; add `dpa`, `brand` ... as you like). Publishing makes a new version, and versions are never edited.
