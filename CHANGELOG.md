@@ -4,6 +4,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+## [v0.15.0] - 2026-12-14
+
 ### Added
 - **Partner's prices** (`partners`): a third reseller billing mode, `partner_price`. The reseller sets its own setup
   fee and price per plan price (`SetSellPrice`, history in `Partner.SellPrices`), never below the wholesale amount
