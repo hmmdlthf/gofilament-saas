@@ -242,6 +242,42 @@ func (m *Manager) OfferText(ctx context.Context, kind Kind, o *Offer) string {
 	return fmt.Sprintf("You'd buy at %s off our monthly prices and supply your own resellers %s.", pct(r.Monthly), on)
 }
 
+// TermsText says an offer's terms for staff, in the third person: "30% of
+// monthly fees and 40% of setup fees as commission, tier terms".
+func (m *Manager) TermsText(ctx context.Context, kind Kind, o *Offer) string {
+	r := m.OfferRates(ctx, kind, o)
+	on := "tier terms"
+	switch {
+	case o != nil && o.Terms != nil:
+		on = "fixed terms"
+	case r.Source == SourceRule:
+		on = "program rules"
+	}
+	rates := func(as string) string {
+		if r.Setup > 0 {
+			return fmt.Sprintf("%s of monthly fees and %s of setup fees %s, %s", pct(r.Monthly), pct(r.Setup), as, on)
+		}
+		return fmt.Sprintf("%s of monthly fees %s, %s", pct(r.Monthly), as, on)
+	}
+	mode := PlatformBills
+	if o != nil && o.BillingMode != "" {
+		mode = o.BillingMode
+	}
+	switch {
+	case kind == Agent && r.Flat:
+		return "a fixed amount per paying customer, " + on
+	case kind == Agent:
+		return rates("as commission")
+	case kind == Reseller && mode == PlatformBills:
+		return rates("as margin") + "; we bill its customers"
+	case kind == Reseller && mode == PartnerPrice:
+		return "sets its own prices; we bill its customers and keep a wholesale amount"
+	case kind == Reseller:
+		return fmt.Sprintf("buys at %s off and bills its customers itself, %s", pct(r.Monthly), on)
+	}
+	return fmt.Sprintf("buys at %s off and supplies its own resellers, %s", pct(r.Monthly), on)
+}
+
 // offerChanges lists what an approval changed from the offer, in words.
 func (m *Manager) offerChanges(ctx context.Context, kind Kind, offer, got *Offer) []string {
 	before, after := m.OfferRates(ctx, kind, offer), m.OfferRates(ctx, kind, got)

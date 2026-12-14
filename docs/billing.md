@@ -116,7 +116,9 @@ billing.ChangePlan(ctx, sub.ID, saas.ChangeRequest{PriceID: basic.ID, AtPeriodEn
 ```
 
 - **Upgrades** happen now. The unused time on the old price is credited, and the rest of the period at the new price is invoiced and charged. The period doesn't move.
-- **Downgrades** wait for the next renewal unless `AtPeriodEnd` is false. Then the difference becomes **credit** (`Customer.Credit`) that comes off the next invoices.
+- **Downgrades** wait for the next renewal unless `AtPeriodEnd` is false. Then the difference becomes **credit** (`Customer.Credit`) that comes off the next invoices. On priced lines
+  (`UsePricer`) the credit keeps its cost (`Customer.CreditCosts`), and the credit line on the next invoice carries
+  it (`LineCost`, `LineUpstream`).
 - **A change of interval** (monthly to yearly) credits the unused time and starts a new period now.
 - **Trialing** subscriptions just switch.
 

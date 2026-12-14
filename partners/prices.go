@@ -34,8 +34,8 @@ func (m *Manager) ownList(ctx context.Context, p *Partner) (*PriceList, error) {
 // ensureWholesale gives a partner-price reseller its own wholesale price
 // list, copied from Settings.WholesaleListID, when it has none.
 func (m *Manager) ensureWholesale(ctx context.Context, p *Partner) error {
-	if p == nil || p.Mode() != PartnerPrice || m.billing == nil {
-		return nil
+	if p == nil || p.Mode() != PartnerPrice || m.billing == nil || p.ParentID != "" {
+		return nil // a distributor's reseller buys on its distributor's price lists
 	}
 	if _, err := m.ownList(ctx, p); err == nil || !errors.Is(err, ErrNotFound) {
 		return err
@@ -58,10 +58,15 @@ func (m *Manager) ensureWholesale(ctx context.Context, p *Partner) error {
 	return err
 }
 
-// Wholesale is what the platform keeps per unit and period of price from a
-// partner-price reseller's customers: the reseller's own price list. A
-// price that isn't on it can't be sold at the reseller's prices.
+// Wholesale is what is kept per unit and period of price from a
+// partner-price reseller's customers: the reseller's own price list, or
+// for a distributor's reseller what it pays its distributor (Cost). A
+// price that isn't on the reseller's own list can't be sold at its prices.
 func (m *Manager) Wholesale(ctx context.Context, p *Partner, price *saas.Price) (int64, error) {
+	if p.ParentID != "" {
+		_, v, err := m.Cost(ctx, p, price, m.now())
+		return v, err
+	}
 	l, err := m.ownList(ctx, p)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return 0, err
@@ -233,28 +238,60 @@ func (m *Manager) pricer(ctx context.Context, s *saas.Subscription, price *saas.
 	if err != nil {
 		return saas.PriceOverride{}, false
 	}
+	var upstream int64
+	if p.ParentID != "" {
+		if upstream, err = m.distributorCost(ctx, p, price, at); err != nil {
+			return saas.PriceOverride{}, false
+		}
+	}
 	sp, _ := m.SellPriceAt(ctx, p, s, price, at)
-	return saas.PriceOverride{Amount: max(sp.Amount, floor), SetupFee: sp.SetupFee, Cost: floor,
+	return saas.PriceOverride{Amount: max(sp.Amount, floor), SetupFee: sp.SetupFee, Cost: floor, Upstream: upstream,
 		Note: "Billed on behalf of " + p.Name + "."}, true
 }
 
-// checkFloors raises a reseller's prices that a wholesale change put below
-// the wholesale amount, telling staff (EventFloorRaised) and customers.
+// distributorCost is what a distributor's reseller's distributor pays the
+// platform per unit and period of price at t.
+func (m *Manager) distributorCost(ctx context.Context, p *Partner, price *saas.Price, t time.Time) (int64, error) {
+	d, err := m.Partner(ctx, p.ParentID)
+	if err != nil {
+		return 0, err
+	}
+	_, v, err := m.Cost(ctx, d, price, t)
+	return v, err
+}
+
+// checkFloors raises the prices of the partner-price resellers a price
+// list sells to that its change put below their wholesale amount, telling
+// staff (EventFloorRaised) and customers.
 func (m *Manager) checkFloors(ctx context.Context, l *PriceList) {
-	if l.PartnerID == "" || l.OwnerID != "" {
-		return
+	var resellers []*Partner
+	switch {
+	case l.PartnerID != "":
+		if p, err := m.Partner(ctx, l.PartnerID); err == nil {
+			resellers = []*Partner{p}
+		}
+	case l.OwnerID != "":
+		resellers, _ = m.Resellers(ctx, l.OwnerID)
 	}
-	p, err := m.Partner(ctx, l.PartnerID)
-	if err != nil || p.Mode() != PartnerPrice {
-		return
+	for _, p := range resellers {
+		if p.Mode() == PartnerPrice {
+			m.raiseToFloor(ctx, p, l)
+		}
 	}
+}
+
+// raiseToFloor raises p's prices on l that are below p's wholesale amount.
+func (m *Manager) raiseToFloor(ctx context.Context, p *Partner, l *PriceList) {
 	for priceID, hist := range p.SellPrices {
-		floor, ok := l.Items[priceID]
-		if !ok || len(hist) == 0 || hist[len(hist)-1].Amount >= floor {
+		if _, ok := l.Items[priceID]; !ok || len(hist) == 0 {
 			continue
 		}
 		price, err := m.billing.Price(ctx, priceID)
 		if err != nil {
+			continue
+		}
+		floor, err := m.Wholesale(ctx, p, price)
+		if err != nil || hist[len(hist)-1].Amount >= floor {
 			continue
 		}
 		last := hist[len(hist)-1]

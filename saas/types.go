@@ -236,6 +236,11 @@ type Customer struct {
 	// Credit is money owed to the customer per currency (from downgrades),
 	// taken off the next invoices.
 	Credit map[string]int64 `json:"credit,omitempty"`
+	// CreditCosts is how much of Credit, per currency, was the seller's
+	// cost (LineCosts of the lines it came from): taking the credit off an
+	// invoice takes those costs back in proportion, so a reseller gives back
+	// its share of the credit, not the platform.
+	CreditCosts map[string]LineCosts `json:"credit_costs,omitempty"`
 	// SetupCharged is the setup fee already charged per currency (on
 	// invoices that weren't voided): a later subscription or upgrade pays
 	// only what a higher fee adds. SetupLastActive is when the customer was

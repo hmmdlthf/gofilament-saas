@@ -161,7 +161,8 @@ type TimelineEntry struct {
 }
 
 // Timeline is how a partner joined, oldest first: the invitation (who
-// sent it, the offer), the application, approval (its terms), each
+// sent it, the offer's terms), the application, approval (its terms, or
+// what it changed from the offer), each
 // onboarding step, the agreements accepted and activation.
 func (m *Manager) Timeline(ctx context.Context, partnerID string) ([]TimelineEntry, error) {
 	p, err := m.Partner(ctx, partnerID)
@@ -172,7 +173,7 @@ func (m *Manager) Timeline(ctx context.Context, partnerID string) ([]TimelineEnt
 	if p.InviteID != "" {
 		if i, err := m.InviteByID(ctx, p.InviteID); err == nil {
 			text := "Invited"
-			if offer := m.OfferText(ctx, i.Kind, i.Offer); offer != "" {
+			if offer := m.TermsText(ctx, i.Kind, i.Offer); offer != "" {
 				text += ": " + offer
 			}
 			out = append(out, TimelineEntry{At: i.CreatedAt, Text: text, By: i.By})
@@ -187,7 +188,7 @@ func (m *Manager) Timeline(ctx context.Context, partnerID string) ([]TimelineEnt
 		case p.InviteID != "":
 			text += " as offered"
 		default:
-			if terms := m.OfferText(ctx, p.Kind, &Offer{TierID: p.TierID, Terms: p.Terms, BillingMode: p.BillingMode,
+			if terms := m.TermsText(ctx, p.Kind, &Offer{TierID: p.TierID, Terms: p.Terms, BillingMode: p.BillingMode,
 				ProgramID: p.ProgramID}); terms != "" {
 				text += ": " + terms
 			}

@@ -351,13 +351,16 @@ Invoices go to the customer from the platform, at list price. *Pay link* gives t
 
 ## 7a. Resellers who set their prices (`partner_price`)
 
-The platform's own resellers can sell at **their own prices** while the platform invoices and collects. Staff choose
-the mode in the offer, at approval or with `SetBillingMode`; customers attributed while a reseller is in it
+Resellers can sell at **their own prices** while the platform invoices and collects. Staff choose the mode in the
+offer, at approval or with `SetBillingMode`; a distributor chooses it when it invites a reseller
+(`InviteResellerAs`); customers attributed while a reseller is in it
 (`Attribution.Mode`) stay on it, and later customers follow a change of mode.
 
 - **Wholesale.** Each such reseller has its own price list (`PriceList.PartnerID`), copied from
   `Settings.WholesaleListID` when it moves to the mode. `Wholesale` is what the platform keeps per unit and period; a
-  price that isn't on the list can't be sold at the reseller's prices. Tiers don't move it.
+  price that isn't on the list can't be sold at the reseller's prices. Tiers don't move it. A distributor's reseller
+  has no list of its own: its wholesale amount is what it pays its distributor (`Cost`, the distributor's price
+  lists), which can't be below what the distributor pays the platform.
 - **Prices.** `SetSellPrice(partner, price, amount, setupFee, by)` sets what customers pay before tax, never below
   wholesale. `Partner.SellPrices` keeps the history; the first one marks the "Your prices" onboarding step done.
 - **Invoices.** `saas.Billing.UsePricer` (registered by `New`) bills those customers at the reseller's price (and
@@ -372,6 +375,13 @@ the mode in the offer, at approval or with `SetBillingMode`; customers attribute
   for `ResellerHoldDays` and paid out like a margin, posting from the "Collected for partners" account. Refunds and
   credits take back from the reseller first (before tax), up to what it got. `OwedToPartners` totals what is held
   for all partners.
+- **Distributors' resellers.** Their priced lines also carry the distributor's own cost (`saas.LineUpstream`). A
+  paid invoice then earns the distributor a `supply` ("From your resellers"): the reseller's wholesale amount less
+  the distributor's cost, held like the reseller's collection. Fees and credits stay with the reseller; refunds take
+  back the distributor's share in proportion. Distributors get Earnings, Payouts and Payout account screens for it.
+- **Downgrade credit.** When a plan change leaves the customer credit (`Customer.Credit`), the credit remembers the
+  cost in it (`Customer.CreditCosts`); the invoice it comes off tags the credit line with that cost, so the reseller
+  gives back its part of the credit and the platform only its wholesale part.
 - **Screens.** The reseller gets Your prices and Money (collected, on hold, available, paid out, per customer); staff
   get the Partner's prices settings and "Owed to partners" on the program dashboard.
 

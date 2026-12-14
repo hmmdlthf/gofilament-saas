@@ -47,8 +47,8 @@ func (m *Manager) SetBillingMode(ctx context.Context, partnerID string, mode Bil
 		if p.Kind == Agent {
 			return fmt.Errorf("%w: agents don't bill", ErrInvalid)
 		}
-		if mode == PartnerPrice && (p.Kind != Reseller || p.ParentID != "") {
-			return fmt.Errorf("%w: only the platform's own resellers can set their prices", ErrInvalid)
+		if mode == PartnerPrice && p.Kind != Reseller {
+			return fmt.Errorf("%w: only resellers can set their prices", ErrInvalid)
 		}
 		if p.BillingMode != mode {
 			p.BillingMode = mode
@@ -533,4 +533,47 @@ func (m *Manager) collectionOn(ctx context.Context, p *Partner, a *Attribution, 
 	c.HoldUntil = c.CreatedAt.AddDate(0, 0, hold)
 	c.Test = m.testInvoice(ctx, inv)
 	return c, nil
+}
+
+// supplyOn earns a distributor its share of an invoice its partner-price
+// reseller's customer paid: the lines' wholesale amount (what the reseller
+// pays it) less its own cost (LineUpstream), on the paid share, held like
+// the reseller's collection. Fees and credits are the reseller's.
+func (m *Manager) supplyOn(ctx context.Context, p *Partner, a *Attribution, cust *saas.Customer, inv *invoice.Invoice,
+	issued time.Time, planID string) error {
+	d, err := m.Partner(ctx, p.ParentID)
+	if err != nil || d.Status == Terminated {
+		return nil
+	}
+	set, err := m.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	var cost, upstream int64
+	for _, l := range inv.Lines {
+		c, err1 := strconv.ParseInt(l.Meta[saas.LineCost], 10, 64)
+		u, err2 := strconv.ParseInt(l.Meta[saas.LineUpstream], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		cost += c
+		upstream += u
+	}
+	paid := min(inv.AmountPaid, inv.Total)
+	cost, upstream = share(cost, paid, inv.Total), share(upstream, paid, inv.Total)
+	amount := cost - upstream
+	if amount <= 0 {
+		return nil
+	}
+	hold := set.ResellerHoldDays
+	if hold <= 0 {
+		hold = 30
+	}
+	c := &Commission{ID: newID("sup"), Kind: KindSupply, PartnerID: d.ID, TenantID: cust.TenantID, AttributionID: a.ID,
+		TierID: d.tierAt(issued), InvoiceID: inv.ID, InvoiceNumber: inv.Number, PlanID: planID, Currency: inv.Currency,
+		Base: cost, Cost: upstream, Amount: amount, Status: Pending, Flag: a.Flag, InvoiceDate: issued, CreatedAt: m.now()}
+	c.HoldUntil = c.CreatedAt.AddDate(0, 0, hold)
+	c.Test = m.testInvoice(ctx, inv)
+	_, err = m.earn(ctx, d, c)
+	return err
 }

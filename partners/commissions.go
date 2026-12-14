@@ -250,10 +250,20 @@ func (m *Manager) onInvoicePaid(ctx context.Context, inv *invoice.Invoice) (*Com
 			on = m.collectionOn
 		}
 		c, err := on(ctx, p, a, cust, inv, issued, planID)
-		if err != nil || c == nil {
+		if err != nil {
 			return nil, err
 		}
-		return m.earn(ctx, p, c)
+		if c != nil {
+			if c, err = m.earn(ctx, p, c); err != nil {
+				return nil, err
+			}
+		}
+		if a.Mode == PartnerPrice && p.ParentID != "" {
+			if err := m.supplyOn(ctx, p, a, cust, inv, issued, planID); err != nil {
+				return c, err
+			}
+		}
+		return c, nil
 	}
 	if p.Kind != Agent {
 		return nil, nil // distributors earn on their resellers in a later phase
@@ -353,7 +363,7 @@ func (m *Manager) account(ctx context.Context, code, name string, t ledger.Accou
 // after any change, or from RepairLedger.
 func (m *Manager) syncLedger(ctx context.Context, c *Commission) error {
 	expense, err := m.account(ctx, AccountCommissionExpense, "Partner commissions and margins", ledger.Expense)
-	if c.Kind == KindCollection {
+	if c.Kind == KindCollection || c.Kind == KindSupply {
 		expense, err = m.account(ctx, AccountCollections, "Collected for partners", ledger.Expense)
 	}
 	if err != nil {

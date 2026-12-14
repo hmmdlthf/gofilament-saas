@@ -14,6 +14,48 @@ import (
 // net amount less its cost.
 const LineCost = "cost"
 
+// LineUpstream is the invoice line meta key holding what a line costs the
+// seller's own supplier (a reseller's distributor buys at it), scaled like
+// LineCost.
+const LineUpstream = "upstream_cost"
+
+// LineCosts are the LineCost and LineUpstream of an amount.
+type LineCosts struct {
+	Cost     int64 `json:"cost,omitempty"`
+	Upstream int64 `json:"upstream,omitempty"`
+}
+
+// costsOf adds up the cost tags of lines.
+func costsOf(lines []invoice.Line) LineCosts {
+	var out LineCosts
+	for _, l := range lines {
+		if v, err := strconv.ParseInt(l.Meta[LineCost], 10, 64); err == nil {
+			out.Cost += v
+		}
+		if v, err := strconv.ParseInt(l.Meta[LineUpstream], 10, 64); err == nil {
+			out.Upstream += v
+		}
+	}
+	return out
+}
+
+// tagCosts sets c's cost tags on l (zero tags are left off).
+func tagCosts(l invoice.Line, c LineCosts) invoice.Line {
+	if c.Cost == 0 && c.Upstream == 0 {
+		return l
+	}
+	if l.Meta == nil {
+		l.Meta = map[string]string{}
+	}
+	if c.Cost != 0 {
+		l.Meta[LineCost] = strconv.FormatInt(c.Cost, 10)
+	}
+	if c.Upstream != 0 {
+		l.Meta[LineUpstream] = strconv.FormatInt(c.Upstream, 10)
+	}
+	return l
+}
+
 // PriceOverride is what a PriceFunc bills a subscription instead of its
 // price's list amounts. Amounts are per unit and period, minor units, in the
 // price's currency.
@@ -25,6 +67,9 @@ type PriceOverride struct {
 	// Cost is what one unit costs the seller (tagged on lines as LineCost);
 	// 0 tags nothing.
 	Cost int64
+	// Upstream is what one unit costs the seller's supplier (tagged on
+	// lines as LineUpstream); 0 tags nothing.
+	Upstream int64
 	// Note is added to the invoice's notes ("Billed on behalf of Acme").
 	Note string
 }
@@ -73,11 +118,7 @@ func costLine(l invoice.Line, amount int64, o PriceOverride, ok bool) invoice.Li
 	if !ok || o.Cost <= 0 || o.Amount <= 0 {
 		return l
 	}
-	if l.Meta == nil {
-		l.Meta = map[string]string{}
-	}
-	l.Meta[LineCost] = strconv.FormatInt(scale(amount, o.Cost, o.Amount), 10)
-	return l
+	return tagCosts(l, LineCosts{Cost: scale(amount, o.Cost, o.Amount), Upstream: scale(amount, o.Upstream, o.Amount)})
 }
 
 // scale is amount × part / whole rounded half away from zero.

@@ -661,8 +661,8 @@ func (m *Manager) Approve(ctx context.Context, id string, req ApproveRequest) (*
 			if !validMode(req.BillingMode) {
 				return fmt.Errorf("%w: billing mode %q", ErrInvalid, req.BillingMode)
 			}
-			if req.BillingMode == PartnerPrice && (p.Kind != Reseller || p.ParentID != "") {
-				return fmt.Errorf("%w: only the platform's own resellers can set their prices", ErrInvalid)
+			if req.BillingMode == PartnerPrice && p.Kind != Reseller {
+				return fmt.Errorf("%w: only resellers can set their prices", ErrInvalid)
 			}
 			p.BillingMode = req.BillingMode
 		}
