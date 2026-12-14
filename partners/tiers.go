@@ -24,7 +24,7 @@ func (m *Manager) SaveTier(ctx context.Context, t *Tier) (*Tier, error) {
 	if !tierKey.MatchString(c.Key) || c.Name == "" {
 		return nil, fmt.Errorf("%w: a tier needs a key (lowercase, e.g. gold) and a name", ErrInvalid)
 	}
-	if c.CommissionRate < 0 || c.CommissionRate > 10000 || c.Discount < 0 || c.Discount > 10000 || c.PaymentTermsDays < 0 {
+	if !validRate(c.CommissionRate) || !validRate(c.Discount) || !validRate(c.SetupRate) || c.PaymentTermsDays < 0 {
 		return nil, fmt.Errorf("%w: rates are 0–100%% and terms 0 or more days", ErrInvalid)
 	}
 	for i, cr := range c.Criteria {
@@ -42,7 +42,7 @@ func (m *Manager) SaveTier(ctx context.Context, t *Tier) (*Tier, error) {
 	now := m.now()
 	c.UpdatedAt = now
 	if c.ID == "" {
-		c.ID, c.CreatedAt = newID("tier"), now
+		c.ID, c.CreatedAt, c.Pending, c.RateHistory = newID("tier"), now, nil, nil
 		if err := m.create(ctx, &c); err != nil {
 			if errors.Is(err, ErrDuplicate) {
 				return nil, fmt.Errorf("%w: a %s tier with the key %q exists", ErrInvalid, c.Kind, c.Key)
@@ -59,13 +59,123 @@ func (m *Manager) SaveTier(ctx context.Context, t *Tier) (*Tier, error) {
 		return nil, fmt.Errorf("%w: a tier's kind can't change", ErrInvalid)
 	}
 	c.CreatedAt, c.Version = prev.CreatedAt, prev.Version
+	// rates change from the first of a month after the notice period
+	prev.promote(now)
+	asked := RateChange{SetupRate: c.SetupRate, CommissionRate: c.CommissionRate, Discount: c.Discount}
+	c.SetupRate, c.CommissionRate, c.Discount = prev.SetupRate, prev.CommissionRate, prev.Discount
+	c.Pending, c.RateHistory = prev.Pending, prev.RateHistory
+	current := RateChange{SetupRate: prev.SetupRate, CommissionRate: prev.CommissionRate, Discount: prev.Discount}
+	pending := c.Pending
+	if pending != nil {
+		pending = &RateChange{SetupRate: pending.SetupRate, CommissionRate: pending.CommissionRate, Discount: pending.Discount}
+	}
+	notify := false
+	switch {
+	case asked == current, pending != nil && asked == *pending:
+		// rates as they are (or as already changing): a change waiting
+		// stays; CancelRateChange drops it
+	default:
+		set, err := m.Settings(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(c.RateHistory) == 0 {
+			c.RateHistory = []RateChange{current} // in force since the start
+		}
+		asked.From = monthStartAfter(now.AddDate(0, 0, set.RateNoticeDays))
+		c.Pending, notify = &asked, true
+	}
 	if err := m.save(ctx, &c); err != nil {
 		if errors.Is(err, ErrDuplicate) {
 			return nil, fmt.Errorf("%w: a %s tier with the key %q exists", ErrInvalid, c.Kind, c.Key)
 		}
 		return nil, err
 	}
+	if notify {
+		list, err := m.tierTermsPartners(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		m.dispatch(EventTierRatesChanged, Event{Tier: &c, EffectiveAt: c.Pending.From, Partners: list})
+	}
 	return &c, nil
+}
+
+// CancelRateChange drops a tier's waiting rate change.
+func (m *Manager) CancelRateChange(ctx context.Context, tierID string) (*Tier, error) {
+	t, err := m.Tier(ctx, tierID)
+	if err != nil {
+		return nil, err
+	}
+	if t.Pending == nil || !m.now().Before(t.Pending.From) {
+		return nil, fmt.Errorf("%w: no rate change is waiting", ErrStatus)
+	}
+	t.Pending, t.UpdatedAt = nil, m.now()
+	if len(t.RateHistory) == 1 {
+		t.RateHistory = nil
+	}
+	if err := m.save(ctx, t); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// monthStartAfter is the first day of a month on or after t (UTC).
+func monthStartAfter(t time.Time) time.Time {
+	t = t.UTC()
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if first.Before(t) {
+		first = first.AddDate(0, 1, 0)
+	}
+	return first
+}
+
+// promote makes a pending rate change that has started the tier's rates.
+func (t *Tier) promote(now time.Time) bool {
+	if t.Pending == nil || now.Before(t.Pending.From) {
+		return false
+	}
+	t.SetupRate, t.CommissionRate, t.Discount = t.Pending.SetupRate, t.Pending.CommissionRate, t.Pending.Discount
+	t.RateHistory, t.Pending = append(t.RateHistory, *t.Pending), nil
+	return true
+}
+
+// promoteRates saves the tiers whose pending rates have started.
+func (m *Manager) promoteRates(ctx context.Context) error {
+	for _, k := range []Kind{Agent, Reseller, Distributor} {
+		if !m.Enabled(k) {
+			continue
+		}
+		list, err := m.Tiers(ctx, k)
+		if err != nil {
+			return err
+		}
+		for _, t := range list {
+			if !t.promote(m.now()) {
+				continue
+			}
+			if err := m.save(ctx, t); err != nil && !errors.Is(err, ErrConflict) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// tierTermsPartners are the partners on a tier that follow its rates (no
+// fixed terms), apart from the rejected and terminated.
+func (m *Manager) tierTermsPartners(ctx context.Context, tierID string) ([]*Partner, error) {
+	list, _, err := m.Partners(ctx, PartnerQuery{Statuses: []Status{Onboarding, Active, Suspended}})
+	if err != nil {
+		return nil, err
+	}
+	var out []*Partner
+	for _, p := range list {
+		if p.TierID == tierID && p.Terms == nil {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // Tier returns a tier.
@@ -223,9 +333,9 @@ func (m *Manager) Metrics(ctx context.Context, partnerID string) (*Metrics, erro
 		if c.Status == Voided || c.Test || c.InvoiceDate.Before(yearAgo) {
 			continue
 		}
-		base := c.Base
+		base := c.Base + c.SetupBase
 		if c.Amount > 0 {
-			base = c.Base * c.Net() / c.Amount
+			base = base * c.Net() / c.Amount
 		}
 		x.Revenue12M[c.Currency] += base
 		if c.InvoiceDate.After(quarterAgo) && newAttr[c.AttributionID] {

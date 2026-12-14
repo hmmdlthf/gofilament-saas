@@ -310,6 +310,7 @@ type PlanChoiceRow struct {
 	PlanName    string `json:"plan_name"`
 	Description string `json:"description"`
 	PriceText   string `json:"price_text"`
+	SetupText   string `json:"setup_fee_label"`
 	Trial       string `json:"trial"`
 	FeatureList string `json:"feature_list"`
 	Current     string `json:"current"`
@@ -329,6 +330,7 @@ func planChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Bas
 		return t.Columns(
 			tables.TextColumn[*PlanChoiceRow]("plan_name").Label("Plan").Weight("bold"),
 			tables.TextColumn[*PlanChoiceRow]("price_text").Label("Price"),
+			tables.TextColumn[*PlanChoiceRow]("setup_fee_label").Label("Setup"),
 			tables.TextColumn[*PlanChoiceRow]("trial").Label("Trial"),
 			tables.TextColumn[*PlanChoiceRow]("description").Label("What you get"),
 			tables.BadgeColumn[*PlanChoiceRow]("current").Label("").Colors(map[string]string{"Your plan": "success"}),
@@ -373,7 +375,7 @@ func planChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Bas
 				if pr.Archived {
 					continue
 				}
-				row := &PlanChoiceRow{ID: pr.ID, PlanName: pl.Name, Description: pl.Description, PriceText: pr.Label(),
+				row := &PlanChoiceRow{ID: pr.ID, PlanName: pl.Name, Description: pl.Description, PriceText: pr.Label(), SetupText: pr.SetupLabel(),
 					FeatureList: planRow(gctx, b, pl).FeatureList, planID: pl.ID}
 				if pl.TrialDays > 0 && pr.Collection != saas.CollectGateway {
 					row.Trial = fmt.Sprintf("%d days free", pl.TrialDays)

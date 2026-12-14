@@ -55,8 +55,12 @@ type Options struct {
 	// ReturnURL is where customers land after saving a card or paying an
 	// invoice; default BaseURL.
 	ReturnURL func(c *Customer) string
-	Now       func() time.Time
-	Logger    *slog.Logger
+	// SetupWindow is how long after a customer was last billed a new
+	// subscription still counts as a return and pays no setup fee again;
+	// default 365 days.
+	SetupWindow time.Duration
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // Billing runs plans, customers and subscriptions.
@@ -78,6 +82,8 @@ type Billing struct {
 	returnURL func(c *Customer) string
 	now       func() time.Time
 	log       *slog.Logger
+	// setupWindow: see Options.SetupWindow.
+	setupWindow time.Duration
 	// beforeRenewal hooks run before a period is renewed (BeforeRenewal).
 	beforeRenewal []func(ctx context.Context, s *Subscription)
 }
@@ -98,7 +104,10 @@ func New(opts Options) (*Billing, error) {
 	b := &Billing{store: opts.Store, payments: opts.Payments, invoices: opts.Invoices, issuer: opts.IssuerID,
 		gateway: opts.GatewayID, features: opts.Features, tax: opts.Tax, dunning: opts.Dunning, invDays: opts.InvoiceDays,
 		linkKey: opts.LinkKey, baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(opts.Prefix, "/"),
-		returnURL: opts.ReturnURL, now: opts.Now, log: opts.Logger}
+		returnURL: opts.ReturnURL, now: opts.Now, log: opts.Logger, setupWindow: opts.SetupWindow}
+	if b.setupWindow <= 0 {
+		b.setupWindow = 365 * 24 * time.Hour
+	}
 	if len(b.dunning) == 0 {
 		b.dunning = []time.Duration{24 * time.Hour, 72 * time.Hour, 120 * time.Hour}
 	}
@@ -218,6 +227,9 @@ func (b *Billing) CreatePrice(ctx context.Context, p Price) (*Price, error) {
 	default:
 		return nil, fmt.Errorf("%w: collection %q", ErrInvalid, p.Collection)
 	}
+	if err := checkSetupFee(&p, p.SetupFee); err != nil {
+		return nil, err
+	}
 	if p.Collection != CollectInvoice && payment.Pick(p.GatewayID, b.gateway) == "" {
 		return nil, fmt.Errorf("%w: the price needs a gateway (or set Options.GatewayID)", ErrInvalid)
 	}
@@ -243,6 +255,36 @@ func (b *Billing) ArchivePrice(ctx context.Context, id string, archived bool) (*
 		}
 		return p, err
 	}
+}
+
+// SetPriceSetupFee changes a price's setup fee (prices are otherwise
+// fixed). It applies to setup fees charged from now on.
+func (b *Billing) SetPriceSetupFee(ctx context.Context, id string, fee int64) (*Price, error) {
+	for attempt := 0; ; attempt++ {
+		p, err := b.store.Price(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkSetupFee(p, fee); err != nil {
+			return nil, err
+		}
+		p.SetupFee, p.UpdatedAt = fee, b.now()
+		err = b.store.UpdatePrice(ctx, p)
+		if errors.Is(err, ErrConflict) && attempt < 3 {
+			continue
+		}
+		return p, err
+	}
+}
+
+func checkSetupFee(p *Price, fee int64) error {
+	switch {
+	case fee < 0:
+		return fmt.Errorf("%w: a setup fee can't be negative", ErrInvalid)
+	case fee > 0 && p.Collection == CollectGateway:
+		return fmt.Errorf("%w: a gateway-run price can't have a setup fee", ErrInvalid)
+	}
+	return nil
 }
 
 // Price returns a price.
@@ -581,11 +623,54 @@ func (b *Billing) periodInvoice(ctx context.Context, s *Subscription, c *Custome
 	}
 	lines = append(lines, b.subscriptionAddonLines(ctx, s, plan, price, from, to, tax)...)
 	lines = append(lines, extra...)
-	return b.issue(ctx, s, c, ref, lines)
+	// a setup fee is due on a subscription's first invoice and on a renewal
+	// that moves to another price; ordinary renewals owe none
+	var setupPrice *Price
+	if s.LatestInvoiceID == "" || price.ID != s.PriceID {
+		setupPrice = price
+	}
+	return b.issue(ctx, s, c, ref, lines, setupPrice)
 }
 
 // issue creates, credits and finalizes an invoice for a subscription.
-func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref string, lines []invoice.Line) (*invoice.Invoice, error) {
+//
+// With setupPrice, the setup fee that price still owes the customer is
+// reserved on the customer (one versioned write, so two invoices issued at
+// once can't both charge it) and added as a line; it is released if the
+// invoice isn't issued. With no lines and no setup fee owed it issues
+// nothing (nil, nil).
+func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref string, lines []invoice.Line,
+	setupPrice *Price) (inv *invoice.Invoice, err error) {
+	if fresh, err := b.store.Customer(ctx, c.ID); err == nil {
+		c = fresh
+	}
+	var tax *invoice.Tax
+	if b.tax != nil {
+		tax = b.tax(ctx, c)
+	}
+	setup, err := b.reserveSetup(ctx, c, s, setupPrice, tax)
+	if err != nil {
+		return nil, err
+	}
+	if setup != nil {
+		defer func() {
+			if err != nil {
+				if rerr := b.releaseSetup(ctx, c.ID, s.Currency, setup.UnitAmount); rerr != nil {
+					b.log.Error("saas: release setup fee", "customer", c.ID, "error", rerr)
+				}
+			}
+		}()
+	}
+	lines = tagRecurring(lines)
+	if setup != nil {
+		lines = append(lines, *setup)
+	}
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	if fresh, err := b.store.Customer(ctx, c.ID); err == nil {
+		c = fresh
+	}
 	draft, err := b.invoices.CreateDraft(ictx(ctx), invoice.Invoice{IssuerID: b.issuer, Currency: s.Currency,
 		Customer: c.party(), Ref: ref, Lines: lines,
 		Meta: map[string]string{"saas_subscription": s.ID, "saas_customer": c.ID}})
@@ -888,13 +973,18 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 		return nil, err
 	}
 	b.dispatch(EventPlanChanged, Event{Subscription: s})
-	if len(lines) == 0 {
+	// a higher setup fee is invoiced even when the change itself left credit
+	// (the credit then comes off it)
+	if len(lines) == 0 && !b.setupOwed(c, s, next) {
 		return s, nil
 	}
 	ref := "change:" + s.ID + ":" + strconv.FormatInt(now.UnixNano(), 10)
-	inv, err := b.issue(ctx, s, c, ref, lines)
+	inv, err := b.issue(ctx, s, c, ref, lines, next)
 	if err != nil {
 		return nil, err
+	}
+	if inv == nil {
+		return s, nil
 	}
 	if s, err = b.change(ctx, s.ID, "invoiced", func(s *Subscription) error {
 		s.LatestInvoiceID = inv.ID

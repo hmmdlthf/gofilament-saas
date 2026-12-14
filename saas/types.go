@@ -179,7 +179,12 @@ type Price struct {
 	// Options.GatewayID.
 	GatewayID string `json:"gateway_id,omitempty"`
 	// PerSeat prices multiply by the subscription's quantity.
-	PerSeat   bool      `json:"per_seat,omitempty"`
+	PerSeat bool `json:"per_seat,omitempty"`
+	// SetupFee is charged once per customer (minor units, in Currency), on
+	// the first invoice of its first subscription; an upgrade to a price
+	// with a higher fee charges the difference. Gateway-run prices can't
+	// have one.
+	SetupFee  int64     `json:"setup_fee,omitempty"`
 	Archived  bool      `json:"archived"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -199,6 +204,22 @@ func (p *Price) Label() string {
 	return s
 }
 
+// SetupLabel is "+ $250.00 setup" for a price with a setup fee, else "".
+func (p *Price) SetupLabel() string {
+	if p.SetupFee <= 0 {
+		return ""
+	}
+	return "+ " + money(p.SetupFee, p.Currency) + " setup"
+}
+
+// LabelWithSetup is Label followed by SetupLabel.
+func (p *Price) LabelWithSetup() string {
+	if s := p.SetupLabel(); s != "" {
+		return p.Label() + " " + s
+	}
+	return p.Label()
+}
+
 // Customer is the billing side of one tenant.
 type Customer struct {
 	ID string `json:"id"`
@@ -214,11 +235,18 @@ type Customer struct {
 	PaymentMethodID string `json:"payment_method_id,omitempty"`
 	// Credit is money owed to the customer per currency (from downgrades),
 	// taken off the next invoices.
-	Credit    map[string]int64  `json:"credit,omitempty"`
-	Meta      map[string]string `json:"meta,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	Version   int               `json:"version"`
+	Credit map[string]int64 `json:"credit,omitempty"`
+	// SetupCharged is the setup fee already charged per currency (on
+	// invoices that weren't voided): a later subscription or upgrade pays
+	// only what a higher fee adds. SetupLastActive is when the customer was
+	// last invoiced; a new subscription more than Options.SetupWindow after
+	// it pays the setup fee again.
+	SetupCharged    map[string]int64  `json:"setup_charged,omitempty"`
+	SetupLastActive time.Time         `json:"setup_last_active,omitzero"`
+	Meta            map[string]string `json:"meta,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	Version         int               `json:"version"`
 }
 
 // Status is where a subscription stands.

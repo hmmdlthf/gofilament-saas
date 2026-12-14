@@ -456,11 +456,7 @@ func (m *Manager) marginOn(ctx context.Context, p *Partner, a *Attribution, cust
 	if p.Mode() != PlatformBills {
 		return nil, nil
 	}
-	tierID := p.tierAt(issued)
-	t, err := m.Tier(ctx, tierID)
-	if err != nil || t.Discount <= 0 {
-		return nil, nil
-	}
+	rates, _ := m.ratesFor(ctx, p, nil, planID, issued)
 	set, err := m.Settings(ctx)
 	if err != nil {
 		return nil, err
@@ -469,11 +465,13 @@ func (m *Manager) marginOn(ctx context.Context, p *Partner, a *Attribution, cust
 	if hold <= 0 {
 		hold = 30
 	}
-	base := share(inv.Subtotal, min(inv.AmountPaid, inv.Total), inv.Total)
+	setupBase, base := paidBases(inv)
 	c := &Commission{ID: newID("mrg"), Kind: KindMargin, PartnerID: p.ID, TenantID: cust.TenantID, AttributionID: a.ID,
-		TierID: tierID, InvoiceID: inv.ID, InvoiceNumber: inv.Number, PlanID: planID, Currency: inv.Currency, Base: base,
-		Rate: t.Discount, Amount: share(base, int64(t.Discount), 10000), Status: Pending, Flag: a.Flag, InvoiceDate: issued,
+		TierID: rates.TierID, InvoiceID: inv.ID, InvoiceNumber: inv.Number, PlanID: planID, Currency: inv.Currency, Base: base,
+		Rate: rates.Monthly, Amount: share(base, int64(rates.Monthly), 10000), SetupBase: setupBase, SetupRate: rates.Setup,
+		SetupAmount: share(setupBase, int64(rates.Setup), 10000), Status: Pending, Flag: a.Flag, InvoiceDate: issued,
 		CreatedAt: m.now()}
+	c.Amount += c.SetupAmount
 	if c.Amount <= 0 {
 		return nil, nil
 	}

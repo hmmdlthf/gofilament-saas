@@ -134,6 +134,10 @@ type Partner struct {
 	// ProgramID is the commission program of an agent (default: the
 	// default program).
 	ProgramID string `json:"program_id,omitempty"`
+	// Terms, when set, are the partner's own fixed rates: they replace its
+	// tier's and its program's, and tier changes don't move them. Nil
+	// follows the tier (and, for agents, the program).
+	Terms *Terms `json:"terms,omitempty"`
 	// Vars override agreement variables for this partner (negotiated
 	// terms): "commission.rate" → "25%".
 	Vars map[string]string `json:"vars,omitempty"`
@@ -334,7 +338,11 @@ type Settings struct {
 	TierReview string `json:"tier_review,omitempty"`
 	// DowngradeAfter is how many consecutive reviews below the criteria
 	// downgrade a partner; the ones before are warnings. Default 2.
-	DowngradeAfter int       `json:"downgrade_after,omitempty"`
+	DowngradeAfter int `json:"downgrade_after,omitempty"`
+	// RateNoticeDays is the notice partners get of a change to their
+	// tier's rates (default 30): it applies from the first of the month
+	// after that.
+	RateNoticeDays int       `json:"rate_notice_days,omitempty"`
 	LastTierReview time.Time `json:"last_tier_review,omitzero"`
 	// ResellerHoldDays is how long a reseller's margin is held before it is
 	// approved (the refund window); default 30.
@@ -479,6 +487,14 @@ type Criterion struct {
 	Currency string `json:"currency,omitempty"`
 }
 
+// RateChange is a tier's rates from a date.
+type RateChange struct {
+	SetupRate      int       `json:"setup_rate"`
+	CommissionRate int       `json:"commission_rate"`
+	Discount       int       `json:"discount"`
+	From           time.Time `json:"from"`
+}
+
 // Tier is a partner level with benefits and the criteria to reach it.
 type Tier struct {
 	ID   string `json:"id"`
@@ -488,9 +504,18 @@ type Tier struct {
 	// Rank orders tiers: the higher, the better. The lowest-ranked tier is
 	// where approved partners start unless staff pick another.
 	Rank int `json:"rank"`
-	// Benefits. Rates are basis points (2500 = 25%).
-	CommissionRate   int              `json:"commission_rate,omitempty"`
-	Discount         int              `json:"discount,omitempty"`
+	// Benefits. Rates are basis points (2500 = 25%). CommissionRate (an
+	// agent's) and Discount (a reseller's margin) are paid on the monthly
+	// (recurring) part of an invoice; SetupRate on its setup fee.
+	CommissionRate int `json:"commission_rate,omitempty"`
+	Discount       int `json:"discount,omitempty"`
+	SetupRate      int `json:"setup_rate,omitempty"`
+	// Pending is a rate change staff made that applies from its From date
+	// (the first of a month, after Settings.RateNoticeDays); RateHistory
+	// are the rates the tier had and since when, so older invoices keep
+	// the rates of their day.
+	Pending          *RateChange      `json:"pending,omitempty"`
+	RateHistory      []RateChange     `json:"rate_history,omitempty"`
 	CreditLimit      map[string]int64 `json:"credit_limit,omitempty"`
 	PaymentTermsDays int              `json:"payment_terms_days,omitempty"`
 	FreeDeals        int              `json:"free_deals,omitempty"`
@@ -531,13 +556,18 @@ type Rule struct {
 	TierID string         `json:"tier_id,omitempty"`
 	Type   CommissionType `json:"type"`
 	// Rate in basis points for Percent; 0 uses the tier's commission rate.
-	Rate int `json:"rate,omitempty"`
+	// SetupRate is paid on an invoice's setup fee; 0 uses the tier's setup
+	// rate.
+	Rate      int `json:"rate,omitempty"`
+	SetupRate int `json:"setup_rate,omitempty"`
 	// Amount and Currency for Flat (an invoice in another currency earns
 	// nothing from the rule).
-	Amount   int64    `json:"amount,omitempty"`
-	Currency string   `json:"currency,omitempty"`
-	Duration Duration `json:"duration"`
-	Months   int      `json:"months,omitempty"`
+	// SetupAmount is paid once on an invoice with a setup fee.
+	Amount      int64    `json:"amount,omitempty"`
+	SetupAmount int64    `json:"setup_amount,omitempty"`
+	Currency    string   `json:"currency,omitempty"`
+	Duration    Duration `json:"duration"`
+	Months      int      `json:"months,omitempty"`
 }
 
 // Touch picks which referral counts when a visitor clicked several.
@@ -674,13 +704,19 @@ type Commission struct {
 	InvoiceNumber string         `json:"invoice_number,omitempty"`
 	PlanID        string         `json:"plan_id,omitempty"`
 	Currency      string         `json:"currency"`
-	// Base is the paid amount before tax the commission is on.
+	// Base is the paid amount before tax the commission is on, apart from
+	// the setup fee: SetupBase is the paid setup fee, earning SetupRate
+	// (basis points) as SetupAmount. Amount is the whole commission, setup
+	// part included.
 	Base int64 `json:"base"`
 	// Rate (basis points) for percent rules.
-	Rate   int              `json:"rate,omitempty"`
-	Amount int64            `json:"amount"`
-	Status CommissionStatus `json:"status"`
-	Flag   string           `json:"flag,omitempty"`
+	Rate        int              `json:"rate,omitempty"`
+	SetupBase   int64            `json:"setup_base,omitempty"`
+	SetupRate   int              `json:"setup_rate,omitempty"`
+	SetupAmount int64            `json:"setup_amount,omitempty"`
+	Amount      int64            `json:"amount"`
+	Status      CommissionStatus `json:"status"`
+	Flag        string           `json:"flag,omitempty"`
 	// Test is set when the invoice was paid in test (sandbox) mode; test
 	// commissions don't count toward tiers.
 	Test      bool       `json:"test,omitempty"`
@@ -1030,6 +1066,12 @@ type Event struct {
 	Access   *AccessGrant
 	// Link is set on EventInvited: the invitation link to email.
 	Link string
+	// Tier, EffectiveAt and Partners are set on EventTierRatesChanged: the
+	// tier, when its new rates (Tier.Pending) apply, and the partners on
+	// it that follow its rates.
+	Tier        *Tier
+	EffectiveAt time.Time
+	Partners    []*Partner
 }
 
 // Events fired on Options.Events. Every status change fires
@@ -1038,6 +1080,7 @@ const (
 	EventPartnerUpdated     = "partners.partner.updated"
 	EventInvited            = "partners.invited"
 	EventTierChanged        = "partners.tier.changed"
+	EventTierRatesChanged   = "partners.tier.rates_changed"
 	EventTierWarning        = "partners.tier.warning"
 	EventAgreementAccepted  = "partners.agreement.accepted"
 	EventAttributed         = "partners.attribution.created"
