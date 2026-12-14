@@ -4,6 +4,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+## [v0.16.0] - 2026-12-14
+
 ### Added
 - **Onboarding reminders** (`partners`): `SendReminders`, run by `RunDue`, fires `EventInviteReminder` (unused,
   expiring), `EventReviewReminder` (application waiting, working days), `EventOnboardingReminder` (to the partner
