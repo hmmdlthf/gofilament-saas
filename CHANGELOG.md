@@ -4,6 +4,11 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- Partner-price resellers can set a price and setup fee per customer (`SetCustomerPrice`, `CustomerPrices`,
+  `OrderRequest.Amount` / `.SetupFee`): the customer's, then the reseller's default, then the list price. A
+  *Customer prices* screen and two fields on Order.
+
 ## [v0.17.0] - 2026-12-14
 
 ### Added

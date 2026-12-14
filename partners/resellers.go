@@ -349,7 +349,11 @@ type OrderRequest struct {
 	PriceID   string
 	Quantity  int
 	TrialDays *int
-	By        string
+	// Amount and SetupFee are this customer's own prices for PriceID, for a
+	// partner-price reseller (nil: its default); saved before subscribing.
+	Amount   *int64
+	SetupFee *int64
+	By       string
 }
 
 // Order subscribes a reseller's customer to a price, billed by the
@@ -362,6 +366,12 @@ func (m *Manager) Order(ctx context.Context, partnerID, tenantID string, req Ord
 	c, err := m.customerOf(ctx, p, tenantID)
 	if err != nil {
 		return nil, err
+	}
+	if req.Amount != nil || req.SetupFee != nil {
+		if _, err := m.SetCustomerPrice(ctx, p.ID, tenantID, CustomerPriceRequest{PriceID: req.PriceID,
+			Amount: req.Amount, SetupFee: req.SetupFee, By: req.By}); err != nil {
+			return nil, err
+		}
 	}
 	sreq := saas.SubscribeRequest{PriceID: req.PriceID, Quantity: req.Quantity, TrialDays: req.TrialDays,
 		Meta: map[string]string{"partner": p.ID, "ordered_by": req.By}}

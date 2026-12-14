@@ -245,6 +245,9 @@ func (m *Manager) pricer(ctx context.Context, s *saas.Subscription, price *saas.
 		}
 	}
 	sp, _ := m.SellPriceAt(ctx, p, s, price, at)
+	if set, err := m.Settings(ctx); err == nil {
+		sp = customerAt(a, s, price, at, set, sp)
+	}
 	return saas.PriceOverride{Amount: max(sp.Amount, floor), SetupFee: sp.SetupFee, Cost: floor, Upstream: upstream,
 		Note: "Billed on behalf of " + p.Name + "."}, true
 }
@@ -276,6 +279,7 @@ func (m *Manager) checkFloors(ctx context.Context, l *PriceList) {
 	for _, p := range resellers {
 		if p.Mode() == PartnerPrice {
 			m.raiseToFloor(ctx, p, l)
+			m.raiseCustomersToFloor(ctx, p, l)
 		}
 	}
 }
@@ -325,4 +329,207 @@ func (m *Manager) OwedToPartners(ctx context.Context) (map[string]int64, error) 
 		}
 	}
 	return out, nil
+}
+
+// customerAt applies a's own prices for price to sp, the reseller's
+// default: the amount by the same notice rule as defaults, the setup fee
+// from the newest step at or before at.
+func customerAt(a *Attribution, s *saas.Subscription, price *saas.Price, at time.Time, set *Settings, sp SellPrice) SellPrice {
+	hist := a.Prices[price.ID]
+	if len(hist) == 0 {
+		return sp
+	}
+	notice := time.Duration(set.PriceNoticeDays) * 24 * time.Hour
+	amt, fee := -1, -1
+	for i, st := range hist {
+		if !st.At.Add(notice).After(at) || !st.At.After(s.CreatedAt) {
+			amt = i
+		}
+		if !st.At.After(at) {
+			fee = i
+		}
+	}
+	if amt >= 0 && hist[amt].OwnAmount {
+		sp.Amount = hist[amt].Amount
+	}
+	if fee >= 0 && hist[fee].OwnSetupFee {
+		sp.SetupFee = hist[fee].SetupFee
+	}
+	return sp
+}
+
+// CustomerPriceRequest sets a reseller's prices for one customer and
+// price. A nil amount uses the reseller's default; both nil clears.
+type CustomerPriceRequest struct {
+	PriceID  string
+	Amount   *int64
+	SetupFee *int64
+	By       string
+}
+
+// SetCustomerPrice sets what one of a partner-price reseller's customers
+// pays for a price: amount per unit and period (never below the wholesale
+// amount) and the setup fee. A changed amount reaches a live subscription
+// from a renewal at least the notice period away, and the customer is told
+// (EventPriceChanged); a setup fee applies to the next first invoice.
+func (m *Manager) SetCustomerPrice(ctx context.Context, partnerID, tenantID string, req CustomerPriceRequest) (*Attribution, error) {
+	p, err := m.Partner(ctx, partnerID)
+	if err != nil {
+		return nil, err
+	}
+	if p.Kind != Reseller || p.Mode() != PartnerPrice {
+		return nil, fmt.Errorf("%w: the partner doesn't set its own prices", ErrStatus)
+	}
+	a, err := m.AttributionFor(ctx, tenantID)
+	if err != nil || a.PartnerID != p.ID {
+		return nil, fmt.Errorf("%w: not your customer", ErrNotFound)
+	}
+	if a.Mode != PartnerPrice {
+		return nil, fmt.Errorf("%w: this customer is billed at our prices", ErrStatus)
+	}
+	price, err := m.billing.Price(ctx, req.PriceID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: price %q", ErrInvalid, req.PriceID)
+	}
+	floor, err := m.Wholesale(ctx, p, price)
+	if err != nil {
+		return nil, fmt.Errorf("%w: you can't sell this price", ErrInvalid)
+	}
+	step := CustomerPrice{At: m.now(), By: req.By}
+	if req.Amount != nil {
+		if *req.Amount < floor {
+			return nil, fmt.Errorf("%w: the price can't be below the wholesale amount of %s", ErrInvalid,
+				payment.FormatMoney(floor, price.Currency))
+		}
+		step.Amount, step.OwnAmount = *req.Amount, true
+	}
+	if req.SetupFee != nil {
+		if *req.SetupFee < 0 {
+			return nil, fmt.Errorf("%w: a setup fee can't be negative", ErrInvalid)
+		}
+		step.SetupFee, step.OwnSetupFee = *req.SetupFee, true
+	}
+	return m.addCustomerPrice(ctx, p, a, price, step)
+}
+
+// addCustomerPrice records a customer price step and tells the customer
+// when its renewal price changes.
+func (m *Manager) addCustomerPrice(ctx context.Context, p *Partner, a *Attribution, price *saas.Price, step CustomerPrice) (*Attribution, error) {
+	before := a
+	changed := false
+	a, err := change[Attribution](ctx, m, kindAttribution, a.ID, func(a *Attribution) error {
+		hist := a.Prices[price.ID]
+		n := len(hist)
+		if n == 0 && !step.Set() || n > 0 && hist[n-1].OwnAmount == step.OwnAmount && hist[n-1].OwnSetupFee == step.OwnSetupFee &&
+			hist[n-1].Amount == step.Amount && hist[n-1].SetupFee == step.SetupFee {
+			return nil
+		}
+		changed = true
+		if a.Prices == nil {
+			a.Prices = map[string][]CustomerPrice{}
+		}
+		a.Prices[price.ID] = append(slices.Clone(hist), step)
+		return nil
+	})
+	if err != nil || !changed {
+		return a, err
+	}
+	m.noticeCustomer(ctx, p, before, a, price)
+	return a, nil
+}
+
+// noticeCustomer fires EventPriceChanged when a's next price for price
+// differs between before and after.
+func (m *Manager) noticeCustomer(ctx context.Context, p *Partner, before, after *Attribution, price *saas.Price) {
+	set, err := m.Settings(ctx)
+	if err != nil {
+		return
+	}
+	s, err := m.billing.LiveSubscription(ctx, after.TenantID)
+	if err != nil || s.PriceID != price.ID || s.PendingPriceID != "" && s.PendingPriceID != price.ID || s.LatestInvoiceID == "" {
+		return
+	}
+	starts := s.CurrentPeriodEnd
+	for starts.Before(m.now().AddDate(0, 0, set.PriceNoticeDays)) {
+		starts = nextPeriod(starts, price)
+	}
+	def, _ := m.sellAt(ctx, p, s, price, starts, set)
+	from := customerAt(before, s, price, starts, set, def)
+	to := customerAt(after, s, price, starts, set, def)
+	if from.Amount == to.Amount {
+		return
+	}
+	m.dispatch(EventPriceChanged, Event{Partner: p, Subscription: s, PriceChange: &PriceChange{TenantID: after.TenantID,
+		SubscriptionID: s.ID, PriceID: price.ID, Currency: price.Currency, From: from.Amount, To: to.Amount, Starts: starts}})
+}
+
+// CustomerPriceRow is one customer's own prices for one price.
+type CustomerPriceRow struct {
+	TenantID      string
+	CustomerLabel string
+	Price         *saas.Price
+	Current       CustomerPrice
+}
+
+// CustomerPrices lists a reseller's customers' own prices that are set.
+func (m *Manager) CustomerPrices(ctx context.Context, partnerID string) ([]CustomerPriceRow, error) {
+	attrs, _, err := m.Attributions(ctx, AttributionQuery{PartnerID: partnerID, Live: true, PerPage: 100000})
+	if err != nil {
+		return nil, err
+	}
+	var out []CustomerPriceRow
+	for _, a := range attrs {
+		ids := make([]string, 0, len(a.Prices))
+		for id := range a.Prices {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			h := a.Prices[id]
+			if len(h) == 0 || !h[len(h)-1].Set() {
+				continue
+			}
+			price, err := m.billing.Price(ctx, id)
+			if err != nil {
+				continue
+			}
+			out = append(out, CustomerPriceRow{TenantID: a.TenantID, CustomerLabel: a.CustomerLabel, Price: price, Current: h[len(h)-1]})
+		}
+	}
+	return out, nil
+}
+
+// raiseCustomersToFloor raises p's customers' own amounts on l that are
+// below p's wholesale amount.
+func (m *Manager) raiseCustomersToFloor(ctx context.Context, p *Partner, l *PriceList) {
+	attrs, _, err := m.Attributions(ctx, AttributionQuery{PartnerID: p.ID, Live: true, PerPage: 100000})
+	if err != nil {
+		return
+	}
+	for _, a := range attrs {
+		for priceID, hist := range a.Prices {
+			if _, ok := l.Items[priceID]; !ok || len(hist) == 0 || !hist[len(hist)-1].OwnAmount {
+				continue
+			}
+			price, err := m.billing.Price(ctx, priceID)
+			if err != nil {
+				continue
+			}
+			floor, err := m.Wholesale(ctx, p, price)
+			last := hist[len(hist)-1]
+			if err != nil || last.Amount >= floor {
+				continue
+			}
+			step := last
+			step.Amount, step.At, step.By = floor, m.now(), "system"
+			na, err := m.addCustomerPrice(ctx, p, a, price, step)
+			if err != nil {
+				m.log.Error("partners: raise customer price to wholesale", "partner", p.ID, "tenant", a.TenantID, "error", err)
+				continue
+			}
+			a = na
+			m.dispatch(EventFloorRaised, Event{Partner: p, Reason: fmt.Sprintf("%s for %s: %s → %s (wholesale)", price.Label(),
+				a.CustomerLabel, payment.FormatMoney(last.Amount, price.Currency), payment.FormatMoney(floor, price.Currency))})
+		}
+	}
 }
