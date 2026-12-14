@@ -223,9 +223,9 @@ func (m *Manager) Metrics(ctx context.Context, partnerID string) (*Metrics, erro
 		if c.Status == Voided || c.Test || c.InvoiceDate.Before(yearAgo) {
 			continue
 		}
-		base := c.Base
+		base := c.Base + c.SetupBase
 		if c.Amount > 0 {
-			base = c.Base * c.Net() / c.Amount
+			base = base * c.Net() / c.Amount
 		}
 		x.Revenue12M[c.Currency] += base
 		if c.InvoiceDate.After(quarterAgo) && newAttr[c.AttributionID] {

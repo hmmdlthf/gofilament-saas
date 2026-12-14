@@ -686,13 +686,19 @@ type Commission struct {
 	InvoiceNumber string         `json:"invoice_number,omitempty"`
 	PlanID        string         `json:"plan_id,omitempty"`
 	Currency      string         `json:"currency"`
-	// Base is the paid amount before tax the commission is on.
+	// Base is the paid amount before tax the commission is on, apart from
+	// the setup fee: SetupBase is the paid setup fee, earning SetupRate
+	// (basis points) as SetupAmount. Amount is the whole commission, setup
+	// part included.
 	Base int64 `json:"base"`
 	// Rate (basis points) for percent rules.
-	Rate   int              `json:"rate,omitempty"`
-	Amount int64            `json:"amount"`
-	Status CommissionStatus `json:"status"`
-	Flag   string           `json:"flag,omitempty"`
+	Rate        int              `json:"rate,omitempty"`
+	SetupBase   int64            `json:"setup_base,omitempty"`
+	SetupRate   int              `json:"setup_rate,omitempty"`
+	SetupAmount int64            `json:"setup_amount,omitempty"`
+	Amount      int64            `json:"amount"`
+	Status      CommissionStatus `json:"status"`
+	Flag        string           `json:"flag,omitempty"`
 	// Test is set when the invoice was paid in test (sandbox) mode; test
 	// commissions don't count toward tiers.
 	Test      bool       `json:"test,omitempty"`

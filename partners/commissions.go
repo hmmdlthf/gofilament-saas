@@ -41,8 +41,7 @@ func (m *Manager) subscribeEvents() {
 	})
 	m.listen(invoice.EventCredited, func(p any) error {
 		if e, ok := p.(invoice.Event); ok && e.Invoice != nil && e.CreditNote != nil && e.Invoice.Total > 0 {
-			if _, err := m.ReverseInvoice(bg, e.Invoice.ID, "credit:"+e.CreditNote.ID, e.CreditNote.Total, e.Invoice.Total,
-				"credit note "+e.CreditNote.Number); err != nil {
+			if _, err := m.reverseCredit(bg, e.Invoice, e.CreditNote); err != nil {
 				m.log.Error("partners: clawback", "invoice", e.Invoice.ID, "error", err)
 			}
 		}
@@ -163,6 +162,33 @@ func pickRule(rules []Rule, planID, tierID string) *Rule {
 	return &rules[best]
 }
 
+// lineBases splits an invoice's amount before tax into its setup fees
+// (lines tagged saas.FeeSetup) and the rest. Credits (negative lines) come
+// off the rest first, then off the setup fees; neither goes below 0.
+func lineBases(inv *invoice.Invoice) (setup, recurring int64) {
+	for _, l := range inv.Lines {
+		if l.Meta["fee"] == saas.FeeSetup {
+			setup += l.Net
+		} else {
+			recurring += l.Net
+		}
+	}
+	if recurring < 0 {
+		setup, recurring = setup+recurring, 0
+	}
+	if setup < 0 {
+		recurring, setup = max(recurring+setup, 0), 0
+	}
+	return setup, recurring
+}
+
+// paidBases are lineBases scaled to what was paid of the invoice.
+func paidBases(inv *invoice.Invoice) (setup, recurring int64) {
+	s, r := lineBases(inv)
+	paid := min(inv.AmountPaid, inv.Total)
+	return share(s, paid, inv.Total), share(r, paid, inv.Total)
+}
+
 // share is amount × part / whole, rounded half away from zero (credits,
 // with a negative part, round like charges).
 func share(amount, part, whole int64) int64 {
@@ -231,12 +257,12 @@ func (m *Manager) onInvoicePaid(ctx context.Context, inv *invoice.Invoice) (*Com
 			return nil, nil
 		}
 	}
-	tierID := p.tierAt(issued)
-	rule := pickRule(prog.Rules, planID, tierID)
-	if rule == nil {
+	rates, ok := m.ratesFor(ctx, p, prog, planID, issued)
+	if !ok {
 		return nil, nil
 	}
-	if rule.Duration != Lifetime {
+	setupBase, base := paidBases(inv)
+	if rates.Duration != Lifetime {
 		prior, _, err := find[Commission](ctx, m.store, kindCommission, Filter{K4: a.ID})
 		if err != nil {
 			return nil, err
@@ -250,30 +276,29 @@ func (m *Manager) onInvoicePaid(ctx context.Context, inv *invoice.Invoice) (*Com
 				first = c.InvoiceDate
 			}
 		}
-		if !first.IsZero() && (rule.Duration == FirstPayment || !issued.Before(first.AddDate(0, rule.Months, 0))) {
-			return nil, nil
+		// past the earning window only the setup fee (of an upgrade) earns
+		if !first.IsZero() && (rates.Duration == FirstPayment || !issued.Before(first.AddDate(0, rates.Months, 0))) {
+			base = 0
 		}
 	}
-	paid := min(inv.AmountPaid, inv.Total)
-	base := share(inv.Subtotal, paid, inv.Total)
 	c := &Commission{ID: newID("com"), PartnerID: p.ID, TenantID: cust.TenantID, AttributionID: a.ID, ProgramID: prog.ID,
-		TierID: tierID, InvoiceID: inv.ID, InvoiceNumber: inv.Number, PlanID: planID, Currency: inv.Currency, Base: base,
-		Status: Pending, Flag: a.Flag, InvoiceDate: issued, CreatedAt: m.now()}
-	switch rule.Type {
-	case Percent:
-		rate := rule.Rate
-		if rate == 0 {
-			if t, err := m.Tier(ctx, tierID); err == nil {
-				rate = t.CommissionRate
-			}
-		}
-		c.Rate, c.Amount = rate, share(base, int64(rate), 10000)
-	case Flat:
-		if rule.Currency != inv.Currency {
+		TierID: rates.TierID, InvoiceID: inv.ID, InvoiceNumber: inv.Number, PlanID: planID, Currency: inv.Currency, Base: base,
+		SetupBase: setupBase, Status: Pending, Flag: a.Flag, InvoiceDate: issued, CreatedAt: m.now()}
+	if rates.Flat {
+		if rates.Currency != inv.Currency {
 			return nil, nil
 		}
-		c.Amount = rule.Amount
+		if base > 0 {
+			c.Amount = rates.MonthlyAmount
+		}
+		if setupBase > 0 {
+			c.SetupAmount = rates.SetupAmount
+		}
+	} else {
+		c.Rate, c.SetupRate = rates.Monthly, rates.Setup
+		c.Amount, c.SetupAmount = share(base, int64(rates.Monthly), 10000), share(setupBase, int64(rates.Setup), 10000)
 	}
+	c.Amount += c.SetupAmount
 	if c.Amount <= 0 {
 		return nil, nil
 	}
@@ -502,6 +527,33 @@ func (m *Manager) ReverseInvoice(ctx context.Context, invoiceID, ref string, par
 	var out []*Commission
 	for _, c := range list {
 		r, err := m.reverse(ctx, c.ID, ref, func(c *Commission) int64 { return share(c.Amount, part, whole) }, reason)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// reverseCredit takes back what a credit note credits of an invoice's
+// commissions: in proportion to the whole invoice, or, when it credits
+// setup fees, each part in proportion to what it credits of that part.
+func (m *Manager) reverseCredit(ctx context.Context, inv, note *invoice.Invoice) ([]*Commission, error) {
+	ref, reason := "credit:"+note.ID, "credit note "+note.Number
+	noteSetup, noteRest := lineBases(note)
+	if noteSetup <= 0 {
+		return m.ReverseInvoice(ctx, inv.ID, ref, note.Total, inv.Total, reason)
+	}
+	invSetup, invRest := lineBases(inv)
+	list, _, err := find[Commission](ctx, m.store, kindCommission, Filter{K3: inv.ID})
+	if err != nil {
+		return nil, err
+	}
+	var out []*Commission
+	for _, c := range list {
+		r, err := m.reverse(ctx, c.ID, ref, func(c *Commission) int64 {
+			return share(c.SetupAmount, min(noteSetup, invSetup), invSetup) + share(c.Amount-c.SetupAmount, min(noteRest, invRest), invRest)
+		}, reason)
 		if err != nil {
 			return out, err
 		}
