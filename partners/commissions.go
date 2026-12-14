@@ -641,6 +641,9 @@ type DueResult struct {
 func (m *Manager) RunDue(ctx context.Context) (DueResult, error) {
 	var r DueResult
 	var err error
+	if err = m.promoteRates(ctx); err != nil {
+		return r, err
+	}
 	if m.ledger != nil {
 		if r.Approved, err = m.approveDue(ctx); err != nil {
 			return r, err

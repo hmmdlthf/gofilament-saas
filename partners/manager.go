@@ -257,6 +257,9 @@ func (m *Manager) Settings(ctx context.Context) (*Settings, error) {
 	if s.DowngradeAfter <= 0 {
 		s.DowngradeAfter = 2
 	}
+	if s.RateNoticeDays <= 0 {
+		s.RateNoticeDays = 30
+	}
 	if s.TierReview == "" {
 		s.TierReview = "month"
 	}

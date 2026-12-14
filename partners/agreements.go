@@ -213,28 +213,14 @@ func (m *Manager) Vars(ctx context.Context, p *Partner, a *Agreement) map[string
 		"partner.address": p.Address, "partner.tax_id": p.TaxID, "date": m.now().Format("2 January 2006"),
 		"tier.name": "", "tier.discount": "0%", "commission.rate": "", "payment_terms": "Due on receipt",
 	}
-	tierRate := 0
 	if t, err := m.Tier(ctx, p.TierID); err == nil {
-		v["tier.name"], v["tier.discount"], tierRate = t.Name, pct(t.Discount), t.CommissionRate
+		v["tier.name"] = t.Name
 		if t.PaymentTermsDays > 0 {
 			v["payment_terms"] = fmt.Sprintf("Net %d", t.PaymentTermsDays)
 		}
 	}
-	// the rate the agent earns: the program's general percent rule, or the
-	// tier's rate when that rule leaves it to the tier (as commissions do)
-	if p.Kind == Agent {
-		if prog, err := m.programOf(ctx, p); err == nil {
-			if r := pickRule(prog.Rules, "", p.TierID); r != nil && r.Type == Percent {
-				if r.Rate > 0 {
-					v["commission.rate"] = pct(r.Rate)
-				} else if tierRate > 0 {
-					v["commission.rate"] = pct(tierRate)
-				}
-			}
-		}
-	}
-	if v["commission.rate"] == "" && tierRate > 0 {
-		v["commission.rate"] = pct(tierRate)
+	for k, x := range m.termsVars(ctx, p) {
+		v[k] = x
 	}
 	if a != nil {
 		for k, x := range a.Vars {

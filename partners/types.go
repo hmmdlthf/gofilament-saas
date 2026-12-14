@@ -338,7 +338,11 @@ type Settings struct {
 	TierReview string `json:"tier_review,omitempty"`
 	// DowngradeAfter is how many consecutive reviews below the criteria
 	// downgrade a partner; the ones before are warnings. Default 2.
-	DowngradeAfter int       `json:"downgrade_after,omitempty"`
+	DowngradeAfter int `json:"downgrade_after,omitempty"`
+	// RateNoticeDays is the notice partners get of a change to their
+	// tier's rates (default 30): it applies from the first of the month
+	// after that.
+	RateNoticeDays int       `json:"rate_notice_days,omitempty"`
 	LastTierReview time.Time `json:"last_tier_review,omitzero"`
 	// ResellerHoldDays is how long a reseller's margin is held before it is
 	// approved (the refund window); default 30.
@@ -483,6 +487,14 @@ type Criterion struct {
 	Currency string `json:"currency,omitempty"`
 }
 
+// RateChange is a tier's rates from a date.
+type RateChange struct {
+	SetupRate      int       `json:"setup_rate"`
+	CommissionRate int       `json:"commission_rate"`
+	Discount       int       `json:"discount"`
+	From           time.Time `json:"from"`
+}
+
 // Tier is a partner level with benefits and the criteria to reach it.
 type Tier struct {
 	ID   string `json:"id"`
@@ -495,9 +507,15 @@ type Tier struct {
 	// Benefits. Rates are basis points (2500 = 25%). CommissionRate (an
 	// agent's) and Discount (a reseller's margin) are paid on the monthly
 	// (recurring) part of an invoice; SetupRate on its setup fee.
-	CommissionRate   int              `json:"commission_rate,omitempty"`
-	Discount         int              `json:"discount,omitempty"`
-	SetupRate        int              `json:"setup_rate,omitempty"`
+	CommissionRate int `json:"commission_rate,omitempty"`
+	Discount       int `json:"discount,omitempty"`
+	SetupRate      int `json:"setup_rate,omitempty"`
+	// Pending is a rate change staff made that applies from its From date
+	// (the first of a month, after Settings.RateNoticeDays); RateHistory
+	// are the rates the tier had and since when, so older invoices keep
+	// the rates of their day.
+	Pending          *RateChange      `json:"pending,omitempty"`
+	RateHistory      []RateChange     `json:"rate_history,omitempty"`
 	CreditLimit      map[string]int64 `json:"credit_limit,omitempty"`
 	PaymentTermsDays int              `json:"payment_terms_days,omitempty"`
 	FreeDeals        int              `json:"free_deals,omitempty"`
@@ -1048,6 +1066,12 @@ type Event struct {
 	Access   *AccessGrant
 	// Link is set on EventInvited: the invitation link to email.
 	Link string
+	// Tier, EffectiveAt and Partners are set on EventTierRatesChanged: the
+	// tier, when its new rates (Tier.Pending) apply, and the partners on
+	// it that follow its rates.
+	Tier        *Tier
+	EffectiveAt time.Time
+	Partners    []*Partner
 }
 
 // Events fired on Options.Events. Every status change fires
@@ -1056,6 +1080,7 @@ const (
 	EventPartnerUpdated     = "partners.partner.updated"
 	EventInvited            = "partners.invited"
 	EventTierChanged        = "partners.tier.changed"
+	EventTierRatesChanged   = "partners.tier.rates_changed"
 	EventTierWarning        = "partners.tier.warning"
 	EventAgreementAccepted  = "partners.agreement.accepted"
 	EventAttributed         = "partners.attribution.created"
