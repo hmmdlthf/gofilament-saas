@@ -146,6 +146,8 @@ type Partner struct {
 	Vars map[string]string `json:"vars,omitempty"`
 	// Steps are onboarding steps marked done, by key.
 	Steps map[string]time.Time `json:"steps,omitempty"`
+	// Reminded records the reminders sent, by key, so each goes once.
+	Reminded map[string]time.Time `json:"reminded,omitempty"`
 	// PayoutAccountID is the golaravel payout account (pkg/payment).
 	PayoutAccountID string `json:"payout_account_id,omitempty"`
 	// BillingMode is how a reseller's customers are billed (default
@@ -428,8 +430,10 @@ type Settings struct {
 	// collected for a partner-price reseller.
 	CollectionFeeRate  int              `json:"collection_fee_rate,omitempty"`
 	CollectionFeeFixed map[string]int64 `json:"collection_fee_fixed,omitempty"`
-	UpdatedAt          time.Time        `json:"updated_at"`
-	Version            int              `json:"version"`
+	// Reminders are when onboarding reminders go (defaults filled in).
+	Reminders ReminderTimes `json:"reminders,omitzero"`
+	UpdatedAt time.Time     `json:"updated_at"`
+	Version   int           `json:"version"`
 }
 
 // DefaultSteps are the onboarding steps of a kind when Settings has none.
@@ -469,8 +473,10 @@ type Invite struct {
 	ResentBy   string    `json:"resent_by,omitempty"`
 	CanceledAt time.Time `json:"canceled_at,omitzero"`
 	CanceledBy string    `json:"canceled_by,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	Version    int       `json:"version"`
+	// Reminded records the reminders sent, by key, so each goes once.
+	Reminded  map[string]time.Time `json:"reminded,omitempty"`
+	CreatedAt time.Time            `json:"created_at"`
+	Version   int                  `json:"version"`
 }
 
 // Agreement is one version of an agreement template.
@@ -1163,6 +1169,8 @@ type Event struct {
 	Partners    []*Partner
 	// PriceChange is set on EventPriceChanged.
 	PriceChange *PriceChange
+	// Reminder is set on the reminder events.
+	Reminder *Reminder
 }
 
 // Events fired on Options.Events. Every status change fires

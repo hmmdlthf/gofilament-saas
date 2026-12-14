@@ -274,6 +274,7 @@ func (m *Manager) Settings(ctx context.Context) (*Settings, error) {
 	if s.ResignDays <= 0 {
 		s.ResignDays = 30
 	}
+	s.Reminders = s.Reminders.withDefaults()
 	if s.TierReview == "" {
 		s.TierReview = "month"
 	}
