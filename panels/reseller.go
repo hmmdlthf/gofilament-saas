@@ -32,6 +32,7 @@ type ResellerResources struct {
 	// Partner-price resellers only: their prices and the money collected
 	// for them.
 	SellPrices       *filament.BaseResource[*SellPriceRow]
+	CustomerPrices   *filament.BaseResource[*CustomerPriceRow]
 	Money            *filament.BaseResource[*MoneyRow]
 	Bills            *filament.BaseResource[*StatementRowView]
 	CustomerInvoices *filament.BaseResource[*CustomerInvoiceRow]
@@ -62,6 +63,7 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 		Stats: c.stats, Progress: c.progress}
 	r.MyPrices, r.CustomerInvoices = myPrices(m, o, group), myCustomerInvoices(m, o, group)
 	r.SellPrices, r.Money = mySellPrices(m, o, group), myMoney(m, o, group)
+	r.CustomerPrices = customerPrices(m, o, group)
 	r.Bills = statementsResource(m, "partner-statements", "Bills", group, 7, func(ctx *filament.Context) (partners.StatementQuery, bool) {
 		pt, err := o.PartnerOf(ctx)
 		if err != nil {
@@ -76,7 +78,7 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 	r.Statement.CanViewAny(func(ctx *filament.Context) bool { return !partnerBills(ctx, o) })
 	p.Resource(r.Program).Resource(r.Agreements).Resource(r.Customers).Resource(r.Invitations).
 		Resource(r.Earnings).Resource(r.Payouts).Resource(r.Statement).Resource(r.MyPrices).Resource(r.Bills).
-		Resource(r.CustomerInvoices).Resource(r.SellPrices).Resource(r.Money)
+		Resource(r.CustomerInvoices).Resource(r.SellPrices).Resource(r.CustomerPrices).Resource(r.Money)
 	r.Payment = myPayment(m, o, group)
 	r.Transfers, r.Access = myTransfers(m, o, group), myAccess(m, o, group)
 	r.Account, r.Brand = myPayoutAccount(m, o, group), myBrand(m, o, group)
@@ -164,6 +166,10 @@ func resellerCustomers(m *partners.Manager, o AgentOptions, group string) *filam
 						forms.Select("price_id").Label("Plan and price").Required().OptionsUsing(priceOptions(b, false)),
 						forms.TextInput("quantity").Label("Seats").Numeric().Default("1"),
 						forms.TextInput("trial_days").Label("Free trial days").Numeric().HelperText("Blank: the plan's trial."),
+						forms.TextInput("customer_price").Label("Price for this customer").
+							HelperText("If you set your own prices. Blank: your default."),
+						forms.TextInput("customer_setup_fee").Label("Setup fee for this customer").
+							HelperText("If you set your own prices. Blank: your default; 0 for none."),
 					)
 				}).
 				Handle(func(ctx context.Context, r *ResellerCustomerRow, data map[string]any) error {
@@ -172,6 +178,18 @@ func resellerCustomers(m *partners.Manager, o AgentOptions, group string) *filam
 						return err
 					}
 					req := partners.OrderRequest{PriceID: str(data["price_id"]), By: actor(ctx)}
+					if str(data["customer_price"]) != "" || str(data["customer_setup_fee"]) != "" {
+						pr, err := b.Price(ctx, req.PriceID)
+						if err != nil {
+							return pFieldErr("price_id", errors.New("choose a plan and price"))
+						}
+						if req.Amount, err = parseOptionalMoney(str(data["customer_price"]), pr.Currency); err != nil {
+							return pFieldErr("customer_price", err)
+						}
+						if req.SetupFee, err = parseOptionalMoney(str(data["customer_setup_fee"]), pr.Currency); err != nil {
+							return pFieldErr("customer_setup_fee", err)
+						}
+					}
 					req.Quantity, _ = strconv.Atoi(str(data["quantity"]))
 					if v := str(data["trial_days"]); v != "" {
 						n, err := strconv.Atoi(v)

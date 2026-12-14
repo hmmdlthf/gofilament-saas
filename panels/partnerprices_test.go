@@ -69,6 +69,30 @@ func TestPartnerPricePanels(t *testing.T) {
 	if w := widgets(); strings.Contains(w, `"label":"Your prices","badge":"To do"`) {
 		t.Fatalf("prices step still to do: %s", w)
 	}
+	// prices for one customer
+	if _, err := a.b.EnsureCustomer(ctx, saas.Customer{TenantID: "acme", Name: "Acme", Email: "o@acme.test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AttributeManual(ctx, "acme", r.ID, "staff"); err != nil {
+		t.Fatal(err)
+	}
+	a.ok(t, "reseller", r.TenantID, "POST", "customer-prices", map[string]any{"tenant_id": "acme", "price_id": price.ID, "setup_fee": "0"})
+	if _, list = a.call(t, "reseller", r.TenantID, "GET", "customer-prices", nil); !strings.Contains(list, "Your default") ||
+		!strings.Contains(list, "USD 0.00") {
+		t.Fatalf("customer prices: %s", list)
+	}
+	id := "acme~" + price.ID
+	a.ok(t, "reseller", r.TenantID, "PUT", "customer-prices/"+id, map[string]any{"price": "95.00", "setup_fee": "0"})
+	if at, _ := m.AttributionFor(ctx, "acme"); len(at.Prices[price.ID]) != 2 || at.Prices[price.ID][1].Amount != 9500 {
+		t.Fatalf("customer prices %+v", at.Prices)
+	}
+	if code, _ := a.call(t, "reseller", r.TenantID, "PUT", "customer-prices/"+id, map[string]any{"price": "70.00"}); code == 200 {
+		t.Fatal("a customer price below wholesale was accepted")
+	}
+	a.ok(t, "reseller", r.TenantID, "DELETE", "customer-prices/"+id, nil)
+	if rows, _ := m.CustomerPrices(ctx, r.ID); len(rows) != 0 {
+		t.Fatalf("rows after delete %+v", rows)
+	}
 	// money: nothing collected yet, the screen is there
 	if code, _ := a.call(t, "reseller", r.TenantID, "GET", "partner-money", nil); code != 200 {
 		t.Fatalf("money screen %d", code)

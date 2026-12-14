@@ -363,6 +363,12 @@ offer, at approval or with `SetBillingMode`; a distributor chooses it when it in
   lists), which can't be below what the distributor pays the platform.
 - **Prices.** `SetSellPrice(partner, price, amount, setupFee, by)` sets what customers pay before tax, never below
   wholesale. `Partner.SellPrices` keeps the history; the first one marks the "Your prices" onboarding step done.
+- **Prices per customer.** `SetCustomerPrice(partner, tenant, CustomerPriceRequest{PriceID, Amount, SetupFee, By})`
+  sets one customer's own amount and/or setup fee (nil: the reseller's default; both nil clears), kept on
+  `Attribution.Prices`. Each amount is taken from the customer, then the reseller's default, then the list price. The
+  amount can't be below wholesale and follows the same notice rule; a setup fee applies at once (charged on a first
+  invoice). `OrderRequest.Amount` and `.SetupFee` set them while ordering; `CustomerPrices(partner)` lists them, and
+  a wholesale rise raises customer amounts too. Resellers manage them on the *Customer prices* screen.
 - **Invoices.** `saas.Billing.UsePricer` (registered by `New`) bills those customers at the reseller's price (and
   setup fee), at least wholesale, tags each priced line with its cost (`saas.LineCost`) and notes "Billed on behalf
   of …" on the invoice. Gateway-run prices can't be resold.
