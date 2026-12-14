@@ -4,6 +4,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+## [v0.13.0] - 2026-12-14
+
 ### Added
 - **Setup fees** (`saas`): `Price.SetupFee`, charged once per customer as its own invoice line on the first invoice
   (after a trial, the first paid one). An upgrade to a price with a higher fee charges the difference; downgrades
