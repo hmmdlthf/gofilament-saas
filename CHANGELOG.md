@@ -4,6 +4,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+## [v0.14.0] - 2026-12-14
+
 ### Added
 - **Offers on invitations** (`partners`): `InviteWith(InviteRequest)` with an `Offer` (tier, fixed terms, billing mode,
   program, note); `OfferText` / `OfferRates` describe it. Invitations can be resent (`ResendInvite`, fires
