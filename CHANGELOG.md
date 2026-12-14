@@ -4,6 +4,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+## [v0.16.1] - 2026-12-14
+
 ### Fixed
 - Dashboard links (Getting started steps, Needs attention rows) open in the panel: they were `#/resources/…`
   addresses, which the panel only reads on page load, so tapping them did nothing.
