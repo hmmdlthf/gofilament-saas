@@ -40,10 +40,10 @@ func (m *Manager) changeTerms(ctx context.Context, partnerID, by string, apply f
 	if err != nil {
 		return nil, err
 	}
-	if base == nil {
+	if base == nil { // nothing signed: the change applies at once
 		return m.UpdatePartner(ctx, partnerID, by, func(p *Partner) error {
-			p.Terms, p.BillingMode, p.Proposal = next.Terms, next.BillingMode, nil
-			return nil
+			p.Proposal = nil
+			return apply(p)
 		})
 	}
 	if sameTerms(p.Terms, next.Terms) && p.Mode() == next.Mode() {
