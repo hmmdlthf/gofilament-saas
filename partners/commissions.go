@@ -536,15 +536,21 @@ func (m *Manager) ReverseInvoice(ctx context.Context, invoiceID, ref string, par
 }
 
 // reverseCredit takes back what a credit note credits of an invoice's
-// commissions: in proportion to the whole invoice, or, when it credits
-// setup fees, each part in proportion to what it credits of that part.
+// commissions. On an invoice with no setup fee: in proportion to the whole
+// invoice. Otherwise each part in proportion to what the note credits of
+// it: its setup lines credit the setup fee, its other lines the rest of
+// the invoice first and the setup fee with what is left over (as credits
+// count in lineBases).
 func (m *Manager) reverseCredit(ctx context.Context, inv, note *invoice.Invoice) ([]*Commission, error) {
 	ref, reason := "credit:"+note.ID, "credit note "+note.Number
-	noteSetup, noteRest := lineBases(note)
-	if noteSetup <= 0 {
+	invSetup, invRest := lineBases(inv)
+	if invSetup <= 0 {
 		return m.ReverseInvoice(ctx, inv.ID, ref, note.Total, inv.Total, reason)
 	}
-	invSetup, invRest := lineBases(inv)
+	noteSetup, noteRest := lineBases(note)
+	if over := noteRest - invRest; over > 0 {
+		noteSetup, noteRest = noteSetup+over, invRest
+	}
 	list, _, err := find[Commission](ctx, m.store, kindCommission, Filter{K3: inv.ID})
 	if err != nil {
 		return nil, err

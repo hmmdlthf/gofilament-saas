@@ -72,7 +72,8 @@ seats, _ := billing.CreatePrice(ctx, saas.Price{PlanID: pro.ID, Currency: "USD",
 - **Setup fees:** `Price.SetupFee` is charged once per customer, as a "Setup fee" line on its first invoice (after a
   trial, the first paid one). Moving to a price with a higher fee charges the difference; downgrades refund nothing; a
   customer back within `Options.SetupWindow` (default 365 days) of its last invoice pays nothing again; voiding an
-  invoice gives its setup fee back. `SetPriceSetupFee` (the *Setup fee* action) changes it for later customers.
+  invoice gives its setup fee back. Ordinary renewals never owe one, so `SetPriceSetupFee` (the *Setup fee* action)
+  only affects new subscriptions and plan changes.
   Gateway-run prices can't have one, and partner-billed subscriptions are charged none. Lines are tagged
   `Meta["fee"]` = `setup` or `recurring`, which partner commissions read.
 

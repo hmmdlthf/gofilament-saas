@@ -125,6 +125,20 @@ func TestSetupEarnsAfterWindow(t *testing.T) {
 		t.Fatalf("no upgrade commission: %+v %+v", list[0], list[1])
 	}
 	checkCom(t, up, 25000, 10000, 0, 10000)
+	// crediting the upgrade's prorated charge takes none of the setup part
+	upInv := must(se.inv.Invoice(invoice.ForPlatform(ctx), up.InvoiceID))
+	var prorated int64
+	for _, l := range upInv.Lines {
+		if l.Meta["fee"] != saas.FeeSetup {
+			prorated += l.Net
+		}
+	}
+	must2(se.inv.CreditNote(invoice.ForPlatform(ctx), upInv.ID, []invoice.Line{{Description: "Proration back", Amount: prorated}}, "proration"))
+	for _, c := range se.comms(partners.CommissionQuery{PartnerID: se.agent.ID}) {
+		if c.ID == up.ID && c.Net() != 10000 {
+			t.Fatalf("setup commission clawed back by a monthly credit: net %d", c.Net())
+		}
+	}
 	// a renewal has no setup fee: nothing
 	se.clock.add(30 * 24 * time.Hour)
 	if _, err := se.b.RunDue(ctx); err != nil {
@@ -168,10 +182,11 @@ func TestClawbackPerPart(t *testing.T) {
 	ctx := invoice.ForPlatform(context.Background())
 	s := se.referred(t, "acme", se.std)
 	inv := se.payNext(t, s.ID)
-	// half the invoice: half of each part
+	// half the invoice, untagged: the monthly part first ($100, all of its
+	// $20), then $200 of the $500 setup fee (40% of its $200: $80)
 	must2(se.inv.CreditNote(ctx, inv.ID, []invoice.Line{{Description: "Half back", Amount: inv.Subtotal / 2}}, "half"))
 	c := se.comms(partners.CommissionQuery{PartnerID: se.agent.ID})[0]
-	if c.Net() != 11000 {
+	if c.Net() != 12000 {
 		t.Fatalf("after a half credit: net %d", c.Net())
 	}
 	// the setup fee alone credited back: the setup part goes, the monthly stays
@@ -182,6 +197,15 @@ func TestClawbackPerPart(t *testing.T) {
 	for _, c := range se.comms(partners.CommissionQuery{PartnerID: se.agent.ID}) {
 		if c.InvoiceID == inv2.ID && c.Net() != 2000 {
 			t.Fatalf("after the setup credit: net %d", c.Net())
+		}
+	}
+	// an untagged credit of the whole invoice takes all of both parts
+	s3 := se.referred(t, "gamma", se.std)
+	inv3 := se.payNext(t, s3.ID)
+	must2(se.inv.CreditNote(ctx, inv3.ID, []invoice.Line{{Description: "Refund", Amount: inv3.Subtotal}}, "refund"))
+	for _, c := range se.comms(partners.CommissionQuery{PartnerID: se.agent.ID}) {
+		if c.InvoiceID == inv3.ID && c.Net() != 0 {
+			t.Fatalf("after a full refund: net %d", c.Net())
 		}
 	}
 }

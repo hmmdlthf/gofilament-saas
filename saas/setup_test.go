@@ -239,3 +239,79 @@ func TestSetupFeeBilledToPartner(t *testing.T) {
 		t.Fatalf("setup recorded for a partner-billed subscription: %v", c.SetupCharged)
 	}
 }
+
+func TestSetupFeeRaisedLater(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	std, _, _ := setupPrices(t, e)
+	s, _ := e.b.Subscribe(ctx, e.customer(t, "a").ID, saas.SubscribeRequest{PriceID: std.ID})
+	e.payInvoice(t, s.LatestInvoiceID)
+	// a higher fee is for new customers: renewals don't charge the difference
+	if _, err := e.b.SetPriceSetupFee(ctx, std.ID, 40000); err != nil {
+		t.Fatal(err)
+	}
+	first := s.LatestInvoiceID
+	e.clock.add(32 * 24 * time.Hour)
+	if _, err := e.b.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s = e.sub(t, s.ID)
+	if s.LatestInvoiceID == first {
+		t.Fatal("no renewal")
+	}
+	if fee, _ := setupLines(e.invoice(t, s.LatestInvoiceID)); fee != 0 {
+		t.Fatalf("renewal charged a raised fee: %d", fee)
+	}
+}
+
+func TestSetupFeeScheduledUpgrade(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	std, pro, _ := setupPrices(t, e)
+	s, _ := e.b.Subscribe(ctx, e.customer(t, "a").ID, saas.SubscribeRequest{PriceID: std.ID})
+	e.payInvoice(t, s.LatestInvoiceID)
+	yes := true
+	if _, err := e.b.ChangePlan(ctx, s.ID, saas.ChangeRequest{PriceID: pro.ID, AtPeriodEnd: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.add(32 * 24 * time.Hour)
+	if _, err := e.b.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s = e.sub(t, s.ID)
+	if s.PriceID != pro.ID {
+		t.Fatalf("still on %s", s.PriceID)
+	}
+	if fee, _ := setupLines(e.invoice(t, s.LatestInvoiceID)); fee != 25000 {
+		t.Fatalf("renewal onto the higher fee: setup %d", fee)
+	}
+}
+
+func TestSetupFeeChangeLeavingCredit(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	std, _, _ := setupPrices(t, e)
+	plan, _ := e.b.SavePlan(ctx, &saas.Plan{Key: "lean", Name: "Lean", Public: true})
+	lean, err := e.b.CreatePrice(ctx, saas.Price{PlanID: plan.ID, Currency: "USD", Amount: 500, SetupFee: 60000,
+		Collection: saas.CollectInvoice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := e.b.Subscribe(ctx, e.customer(t, "a").ID, saas.SubscribeRequest{PriceID: std.ID})
+	e.payInvoice(t, s.LatestInvoiceID)
+	first := s.LatestInvoiceID
+	// cheaper monthly, higher setup fee: the change leaves credit, the fee
+	// difference is still invoiced, less that credit
+	no := false
+	s, err = e.b.ChangePlan(ctx, s.ID, saas.ChangeRequest{PriceID: lean.ID, AtPeriodEnd: &no})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.LatestInvoiceID == first {
+		t.Fatal("no invoice for the setup difference")
+	}
+	inv := e.invoice(t, s.LatestInvoiceID)
+	if fee, _ := setupLines(inv); fee != 35000 || inv.Total >= 35000 || inv.Total <= 0 {
+		t.Fatalf("setup %d, total %d: %+v", fee, inv.Total, inv.Lines)
+	}
+}

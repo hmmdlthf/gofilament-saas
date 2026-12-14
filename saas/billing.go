@@ -623,18 +623,53 @@ func (b *Billing) periodInvoice(ctx context.Context, s *Subscription, c *Custome
 	}
 	lines = append(lines, b.subscriptionAddonLines(ctx, s, plan, price, from, to, tax)...)
 	lines = append(lines, extra...)
-	return b.issue(ctx, s, c, ref, lines)
+	// a setup fee is due on a subscription's first invoice and on a renewal
+	// that moves to another price; ordinary renewals owe none
+	var setupPrice *Price
+	if s.LatestInvoiceID == "" || price.ID != s.PriceID {
+		setupPrice = price
+	}
+	return b.issue(ctx, s, c, ref, lines, setupPrice)
 }
 
 // issue creates, credits and finalizes an invoice for a subscription.
-func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref string, lines []invoice.Line) (*invoice.Invoice, error) {
+//
+// With setupPrice, the setup fee that price still owes the customer is
+// reserved on the customer (one versioned write, so two invoices issued at
+// once can't both charge it) and added as a line; it is released if the
+// invoice isn't issued. With no lines and no setup fee owed it issues
+// nothing (nil, nil).
+func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref string, lines []invoice.Line,
+	setupPrice *Price) (inv *invoice.Invoice, err error) {
 	if fresh, err := b.store.Customer(ctx, c.ID); err == nil {
 		c = fresh
 	}
-	setup, reset := b.setupLine(ctx, c, s)
+	var tax *invoice.Tax
+	if b.tax != nil {
+		tax = b.tax(ctx, c)
+	}
+	setup, err := b.reserveSetup(ctx, c, s, setupPrice, tax)
+	if err != nil {
+		return nil, err
+	}
+	if setup != nil {
+		defer func() {
+			if err != nil {
+				if rerr := b.releaseSetup(ctx, c.ID, s.Currency, setup.UnitAmount); rerr != nil {
+					b.log.Error("saas: release setup fee", "customer", c.ID, "error", rerr)
+				}
+			}
+		}()
+	}
 	lines = tagRecurring(lines)
 	if setup != nil {
 		lines = append(lines, *setup)
+	}
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	if fresh, err := b.store.Customer(ctx, c.ID); err == nil {
+		c = fresh
 	}
 	draft, err := b.invoices.CreateDraft(ictx(ctx), invoice.Invoice{IssuerID: b.issuer, Currency: s.Currency,
 		Customer: c.party(), Ref: ref, Lines: lines,
@@ -663,14 +698,7 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 			}
 		}
 	}
-	inv, err := b.invoices.Finalize(ictx(ctx), draft.ID)
-	if err != nil {
-		return nil, err
-	}
-	if err := b.recordSetup(ctx, c.ID, s.Currency, setup, reset); err != nil {
-		return nil, err
-	}
-	return inv, nil
+	return b.invoices.Finalize(ictx(ctx), draft.ID)
 }
 
 // collect charges an open invoice to the customer's card and records the
@@ -945,13 +973,18 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 		return nil, err
 	}
 	b.dispatch(EventPlanChanged, Event{Subscription: s})
-	if len(lines) == 0 {
+	// a higher setup fee is invoiced even when the change itself left credit
+	// (the credit then comes off it)
+	if len(lines) == 0 && !b.setupOwed(c, s, next) {
 		return s, nil
 	}
 	ref := "change:" + s.ID + ":" + strconv.FormatInt(now.UnixNano(), 10)
-	inv, err := b.issue(ctx, s, c, ref, lines)
+	inv, err := b.issue(ctx, s, c, ref, lines, next)
 	if err != nil {
 		return nil, err
+	}
+	if inv == nil {
+		return s, nil
 	}
 	if s, err = b.change(ctx, s.ID, "invoiced", func(s *Subscription) error {
 		s.LatestInvoiceID = inv.ID

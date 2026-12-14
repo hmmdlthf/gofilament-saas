@@ -8,14 +8,18 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 - **Setup fees** (`saas`): `Price.SetupFee`, charged once per customer as its own invoice line on the first invoice
   (after a trial, the first paid one). An upgrade to a price with a higher fee charges the difference; downgrades
   refund nothing; a customer back within `Options.SetupWindow` (default 365 days) pays nothing again; a voided invoice
-  gives its setup fee back. `SetPriceSetupFee` changes a price's fee; gateway-run prices can't have one; partner-billed
+  gives its setup fee back. A fee is only due on a subscription's first invoice, a plan change, or a renewal onto
+  another price: ordinary renewals owe none, so raising a price's fee (`SetPriceSetupFee`) doesn't bill current
+  subscribers. The fee is reserved on the customer before the invoice is made (one versioned write) and released if
+  the invoice isn't issued, so concurrent invoices can't both charge it. Gateway-run prices can't have one; partner-billed
   subscriptions get none. Invoice lines carry `Meta["fee"]` = `setup` or `recurring` (`saas.FeeSetup`, `FeeRecurring`);
   `Customer.SetupCharged` tracks what was charged. `Price.SetupLabel` / `LabelWithSetup` say "+ USD 250.00 setup".
 - **Two rates** (`partners`): `Tier.SetupRate`, `Rule.SetupRate` and `Rule.SetupAmount` are paid on setup fees; a
   tier's `CommissionRate` (agents) and `Discount` (resellers) stay the monthly rate. Commissions and margins split each
   paid invoice into its setup fee and the rest (`Commission.SetupBase`, `SetupRate`, `SetupAmount`; `Amount` is the
-  total); past an agent's earning window only a setup fee (an upgrade's) still earns; credit notes that credit setup
-  fees take back each part in proportion.
+  total); past an agent's earning window only a setup fee (an upgrade's) still earns. A credit note on an invoice with a
+  setup fee takes back each part by what it credits of it: its setup lines from the setup part, its other lines from
+  the monthly part first and the setup part with what is left over.
 - **Fixed terms**: `Partner.Terms` and `SetTerms` give a partner its own setup and monthly rates, above its tier and
   program; `RatesAt` says what a partner earns on a plan's invoices at a date.
 - **Dated tier rate changes**: editing an existing tier's rates stores them as `Tier.Pending`, applying from the first
