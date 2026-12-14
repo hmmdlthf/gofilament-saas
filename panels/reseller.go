@@ -76,7 +76,8 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 	r.Transfers, r.Access = myTransfers(m, o, group), myAccess(m, o, group)
 	r.Account, r.Brand = myPayoutAccount(m, o, group), myBrand(m, o, group)
 	p.Resource(r.Payment).Resource(r.Transfers).Resource(r.Access).Resource(r.Account).Resource(r.Brand)
-	p.Widgets(r.Stats, r.Progress)
+	gs, gp := gettingStarted(m, o)
+	p.Widgets(gs, gp, r.Stats, r.Progress)
 	return r
 }
 
