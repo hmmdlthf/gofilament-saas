@@ -134,6 +134,10 @@ type Partner struct {
 	// ProgramID is the commission program of an agent (default: the
 	// default program).
 	ProgramID string `json:"program_id,omitempty"`
+	// Terms, when set, are the partner's own fixed rates: they replace its
+	// tier's and its program's, and tier changes don't move them. Nil
+	// follows the tier (and, for agents, the program).
+	Terms *Terms `json:"terms,omitempty"`
 	// Vars override agreement variables for this partner (negotiated
 	// terms): "commission.rate" → "25%".
 	Vars map[string]string `json:"vars,omitempty"`
@@ -488,9 +492,12 @@ type Tier struct {
 	// Rank orders tiers: the higher, the better. The lowest-ranked tier is
 	// where approved partners start unless staff pick another.
 	Rank int `json:"rank"`
-	// Benefits. Rates are basis points (2500 = 25%).
+	// Benefits. Rates are basis points (2500 = 25%). CommissionRate (an
+	// agent's) and Discount (a reseller's margin) are paid on the monthly
+	// (recurring) part of an invoice; SetupRate on its setup fee.
 	CommissionRate   int              `json:"commission_rate,omitempty"`
 	Discount         int              `json:"discount,omitempty"`
+	SetupRate        int              `json:"setup_rate,omitempty"`
 	CreditLimit      map[string]int64 `json:"credit_limit,omitempty"`
 	PaymentTermsDays int              `json:"payment_terms_days,omitempty"`
 	FreeDeals        int              `json:"free_deals,omitempty"`
@@ -531,13 +538,18 @@ type Rule struct {
 	TierID string         `json:"tier_id,omitempty"`
 	Type   CommissionType `json:"type"`
 	// Rate in basis points for Percent; 0 uses the tier's commission rate.
-	Rate int `json:"rate,omitempty"`
+	// SetupRate is paid on an invoice's setup fee; 0 uses the tier's setup
+	// rate.
+	Rate      int `json:"rate,omitempty"`
+	SetupRate int `json:"setup_rate,omitempty"`
 	// Amount and Currency for Flat (an invoice in another currency earns
 	// nothing from the rule).
-	Amount   int64    `json:"amount,omitempty"`
-	Currency string   `json:"currency,omitempty"`
-	Duration Duration `json:"duration"`
-	Months   int      `json:"months,omitempty"`
+	// SetupAmount is paid once on an invoice with a setup fee.
+	Amount      int64    `json:"amount,omitempty"`
+	SetupAmount int64    `json:"setup_amount,omitempty"`
+	Currency    string   `json:"currency,omitempty"`
+	Duration    Duration `json:"duration"`
+	Months      int      `json:"months,omitempty"`
 }
 
 // Touch picks which referral counts when a visitor clicked several.

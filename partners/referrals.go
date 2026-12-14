@@ -48,12 +48,12 @@ func (m *Manager) SaveProgram(ctx context.Context, p *Program) (*Program, error)
 		at := fmt.Sprintf("rule %d", i+1)
 		switch r.Type {
 		case Percent:
-			if r.Rate < 0 || r.Rate > 10000 {
+			if !validRate(r.Rate) || !validRate(r.SetupRate) {
 				return nil, fmt.Errorf("%w: %s: rate is 0–100%%", ErrInvalid, at)
 			}
 		case Flat:
 			r.Currency = strings.ToUpper(strings.TrimSpace(r.Currency))
-			if r.Amount <= 0 || len(r.Currency) != 3 {
+			if r.Amount <= 0 || r.SetupAmount < 0 || len(r.Currency) != 3 {
 				return nil, fmt.Errorf("%w: %s: a flat commission needs an amount and a currency", ErrInvalid, at)
 			}
 		default:

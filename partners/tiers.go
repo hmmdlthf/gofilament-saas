@@ -24,7 +24,7 @@ func (m *Manager) SaveTier(ctx context.Context, t *Tier) (*Tier, error) {
 	if !tierKey.MatchString(c.Key) || c.Name == "" {
 		return nil, fmt.Errorf("%w: a tier needs a key (lowercase, e.g. gold) and a name", ErrInvalid)
 	}
-	if c.CommissionRate < 0 || c.CommissionRate > 10000 || c.Discount < 0 || c.Discount > 10000 || c.PaymentTermsDays < 0 {
+	if !validRate(c.CommissionRate) || !validRate(c.Discount) || !validRate(c.SetupRate) || c.PaymentTermsDays < 0 {
 		return nil, fmt.Errorf("%w: rates are 0–100%% and terms 0 or more days", ErrInvalid)
 	}
 	for i, cr := range c.Criteria {
