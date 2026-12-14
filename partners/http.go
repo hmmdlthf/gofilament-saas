@@ -155,7 +155,9 @@ func (m *Manager) renderApply(c *gcontext.Context, status int, page *ApplyPage) 
 		if err != nil {
 			return err
 		}
-		return c.HTML(status, out)
+		if out != "" {
+			return c.HTML(status, out)
+		}
 	}
 	var b strings.Builder
 	if err := applyTmpl.Execute(&b, applyView{ApplyPage: page, Kind: page.KindLabel}); err != nil {

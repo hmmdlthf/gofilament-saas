@@ -96,7 +96,7 @@ type Options struct {
 	// InviteDays is how long invitations last (default 14).
 	InviteDays int
 	// RenderApply renders the application page (an HTML document) in the
-	// app's own look; nil uses the built-in page. The form posts back to
+	// app's own look; nil (or an empty result) uses the built-in page. The form posts back to
 	// the same address with the fields ApplyPage.V names.
 	RenderApply func(c *gcontext.Context, page *ApplyPage) (string, error)
 	Now         func() time.Time
