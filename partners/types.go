@@ -281,6 +281,21 @@ type SellPrice struct {
 	By       string    `json:"by,omitempty"`
 }
 
+// CustomerPrice is a step in a reseller's prices for one customer. Each
+// amount is the customer's own only when its Own flag is set; otherwise
+// the reseller's default applies. A step with neither clears.
+type CustomerPrice struct {
+	Amount      int64     `json:"amount,omitempty"`
+	SetupFee    int64     `json:"setup_fee,omitempty"`
+	OwnAmount   bool      `json:"own_amount,omitempty"`
+	OwnSetupFee bool      `json:"own_setup_fee,omitempty"`
+	At          time.Time `json:"at"`
+	By          string    `json:"by,omitempty"`
+}
+
+// Set reports whether the step sets anything.
+func (c CustomerPrice) Set() bool { return c.OwnAmount || c.OwnSetupFee }
+
 // PriceChange is a partner price change as one customer meets it.
 type PriceChange struct {
 	TenantID       string
@@ -729,9 +744,12 @@ type Attribution struct {
 	CustomerLabel string `json:"customer_label,omitempty"`
 	// Mode is the reseller's billing mode when the customer was attributed:
 	// customers stay on the mode they were sold under.
-	Mode      BillingMode `json:"mode,omitempty"`
-	CreatedAt time.Time   `json:"created_at"`
-	Version   int         `json:"version"`
+	Mode BillingMode `json:"mode,omitempty"`
+	// Prices are a partner-price reseller's prices for this customer, per
+	// price ID, oldest first (SetCustomerPrice).
+	Prices    map[string][]CustomerPrice `json:"prices,omitempty"`
+	CreatedAt time.Time                  `json:"created_at"`
+	Version   int                        `json:"version"`
 }
 
 // Live reports whether the attribution is current.
