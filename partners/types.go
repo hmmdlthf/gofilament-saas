@@ -791,17 +791,17 @@ type Commission struct {
 	// part included.
 	Base int64 `json:"base"`
 	// Rate (basis points) for percent rules.
-	Rate        int              `json:"rate,omitempty"`
-	SetupBase   int64            `json:"setup_base,omitempty"`
-	SetupRate   int              `json:"setup_rate,omitempty"`
-	SetupAmount int64            `json:"setup_amount,omitempty"`
-	Amount      int64            `json:"amount"`
+	Rate        int   `json:"rate,omitempty"`
+	SetupBase   int64 `json:"setup_base,omitempty"`
+	SetupRate   int   `json:"setup_rate,omitempty"`
+	SetupAmount int64 `json:"setup_amount,omitempty"`
+	Amount      int64 `json:"amount"`
 	// Cost is the wholesale amount kept from a collection's Base, and Fee
 	// the card and gateway fee taken from it.
 	Cost   int64            `json:"cost,omitempty"`
 	Fee    int64            `json:"fee,omitempty"`
 	Status CommissionStatus `json:"status"`
-	Flag        string           `json:"flag,omitempty"`
+	Flag   string           `json:"flag,omitempty"`
 	// Test is set when the invoice was paid in test (sandbox) mode; test
 	// commissions don't count toward tiers.
 	Test      bool       `json:"test,omitempty"`

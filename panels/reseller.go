@@ -28,7 +28,11 @@ type ResellerResources struct {
 	Payouts     *filament.BaseResource[*PayoutRow]
 	Statement   *filament.BaseResource[*StatementRow]
 	// Partner-billed resellers only (hidden from the others).
-	MyPrices         *filament.BaseResource[*MyPriceRow]
+	MyPrices *filament.BaseResource[*MyPriceRow]
+	// Partner-price resellers only: their prices and the money collected
+	// for them.
+	SellPrices       *filament.BaseResource[*SellPriceRow]
+	Money            *filament.BaseResource[*MoneyRow]
 	Bills            *filament.BaseResource[*StatementRowView]
 	CustomerInvoices *filament.BaseResource[*CustomerInvoiceRow]
 	Payment          *filament.BaseResource[*PaymentRow]
@@ -57,6 +61,7 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 		Invitations: customerInvitations(m, o, group), Earnings: c.commissions, Payouts: c.payouts, Statement: c.statement,
 		Stats: c.stats, Progress: c.progress}
 	r.MyPrices, r.CustomerInvoices = myPrices(m, o, group), myCustomerInvoices(m, o, group)
+	r.SellPrices, r.Money = mySellPrices(m, o, group), myMoney(m, o, group)
 	r.Bills = statementsResource(m, "partner-statements", "Bills", group, 7, func(ctx *filament.Context) (partners.StatementQuery, bool) {
 		pt, err := o.PartnerOf(ctx)
 		if err != nil {
@@ -71,7 +76,7 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 	r.Statement.CanViewAny(func(ctx *filament.Context) bool { return !partnerBills(ctx, o) })
 	p.Resource(r.Program).Resource(r.Agreements).Resource(r.Customers).Resource(r.Invitations).
 		Resource(r.Earnings).Resource(r.Payouts).Resource(r.Statement).Resource(r.MyPrices).Resource(r.Bills).
-		Resource(r.CustomerInvoices)
+		Resource(r.CustomerInvoices).Resource(r.SellPrices).Resource(r.Money)
 	r.Payment = myPayment(m, o, group)
 	r.Transfers, r.Access = myTransfers(m, o, group), myAccess(m, o, group)
 	r.Account, r.Brand = myPayoutAccount(m, o, group), myBrand(m, o, group)

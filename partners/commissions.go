@@ -23,7 +23,7 @@ const (
 	// AccountCollections is what partner-price resellers' customers paid
 	// that is the resellers' (it comes off the platform's revenue).
 	AccountCollections = "partners:collections"
-	AccountPayoutCash        = "partners:payout_cash"
+	AccountPayoutCash  = "partners:payout_cash"
 )
 
 // PendingAccount and PayableAccount are a partner's ledger account codes.

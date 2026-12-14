@@ -17,6 +17,7 @@ var stepScreens = map[string]string{
 	partners.StepProfile:       "partner-program",
 	partners.StepPayoutAccount: "partner-payout-account",
 	partners.StepBilling:       "partner-payment",
+	partners.StepPrices:        "your-prices",
 }
 
 var firstCustomerScreens = map[partners.Kind]string{

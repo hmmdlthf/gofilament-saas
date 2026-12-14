@@ -4,6 +4,22 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- **Partner's prices** (`partners`): a third reseller billing mode, `partner_price`. The reseller sets its own setup
+  fee and price per plan price (`SetSellPrice`, history in `Partner.SellPrices`), never below the wholesale amount
+  on its own price list (copied from `Settings.WholesaleListID`; `Wholesale`). Customers keep the mode they were
+  sold under (`Attribution.Mode`). Changes reach existing customers from a renewal at least
+  `Settings.PriceNoticeDays` (14) away, with `EventPriceChanged` per customer; a wholesale rise raises prices
+  (`EventFloorRaised`). Offers, approval and `SetBillingMode` accept it for the platform's own resellers, who get a
+  "Your prices" onboarding step.
+- **Collections**: paid invoices of partner-price customers earn the reseller a `collection` (priced lines less their
+  cost, the whole setup fee, less `Settings.CollectionFeeRate` / `CollectionFeeFixed`), held and paid out like a
+  margin. Refunds and credits come off the reseller's share first. `OwedToPartners`.
+- **Price hook** (`saas`): `Billing.UsePricer` bills a subscription at other amounts and setup fee, tags lines with
+  their cost (`LineCost`) and adds a note to the invoice.
+- **Screens** (`panels`): Your prices and Money for partner-price resellers; Partner's prices settings (wholesale
+  list, notice days, fees); "Owed to partners" on the program dashboard.
+
 ## [v0.14.0] - 2026-12-14
 
 ### Added
