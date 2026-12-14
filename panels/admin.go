@@ -149,7 +149,7 @@ func planRow(ctx context.Context, b *saas.Billing, p *saas.Plan) *PlanRow {
 		var parts []string
 		for _, pr := range prices {
 			if !pr.Archived {
-				parts = append(parts, pr.Label())
+				parts = append(parts, pr.LabelWithSetup())
 			}
 		}
 		row.PriceList = strings.Join(parts, ", ")
@@ -390,7 +390,7 @@ type PriceRow struct {
 }
 
 func priceRow(ctx context.Context, b *saas.Billing, p *saas.Price) *PriceRow {
-	row := &PriceRow{Price: p, PriceText: p.Label(), State: "Active"}
+	row := &PriceRow{Price: p, PriceText: p.LabelWithSetup(), State: "Active"}
 	if p.Archived {
 		row.State = "Archived"
 	}
@@ -402,6 +402,21 @@ func priceRow(ctx context.Context, b *saas.Billing, p *saas.Price) *PriceRow {
 
 var collectionLabels = map[string]string{string(saas.CollectCard): "Saved card (we bill)",
 	string(saas.CollectGateway): "Gateway subscription", string(saas.CollectInvoice): "Invoice (pay by any means)"}
+
+const setupFeeHelp = "Charged once per customer on its first invoice, e.g. 250.00; an upgrade pays the difference. Blank: none. Not for gateway subscriptions."
+
+// setupFee reads the setup_fee field (blank is none).
+func setupFee(data map[string]any, currency string) (int64, error) {
+	s := strings.TrimSpace(str(data["setup_fee"]))
+	if s == "" {
+		return 0, nil
+	}
+	v, err := payment.ParseDecimal(s, currency)
+	if err != nil || v < 0 {
+		return 0, fieldErr("setup_fee", errors.New("enter an amount, e.g. 250.00"))
+	}
+	return v, nil
+}
 
 // PricesResource is the "Prices" resource. Prices aren't edited (subscribers
 // renew at them): archive one and add another.
@@ -435,6 +450,19 @@ func PricesResource(b *saas.Billing) *filament.BaseResource[*PriceRow] {
 					_, err := b.ArchivePrice(ctx, p.ID, false)
 					return plainErr(err)
 				}).SuccessMessage("Restored"),
+			tables.Action[*PriceRow]("setup_fee").Label("Setup fee").Icon("heroicon-wrench-screwdriver").
+				Visible(func(p *PriceRow) bool { return !p.Archived && p.Collection != saas.CollectGateway }).
+				Form(func(f *forms.Form) *forms.Form {
+					return f.Schema(forms.TextInput("setup_fee").Label("Setup fee").HelperText(setupFeeHelp))
+				}).
+				Handle(func(ctx context.Context, p *PriceRow, data map[string]any) error {
+					fee, err := setupFee(data, p.Currency)
+					if err != nil {
+						return err
+					}
+					_, err = b.SetPriceSetupFee(ctx, p.ID, fee)
+					return plainErr(err)
+				}).SuccessMessage("Setup fee saved"),
 		)
 	})
 	res.Form(func(f *forms.Form) *forms.Form {
@@ -449,6 +477,7 @@ func PricesResource(b *saas.Billing) *filament.BaseResource[*PriceRow] {
 			}),
 			forms.TextInput("currency").Label("Currency").Required().Default("USD"),
 			forms.TextInput("amount").Label("Amount").Required().HelperText("Per period (and per seat), e.g. 29.00"),
+			forms.TextInput("setup_fee").Label("Setup fee").HelperText(setupFeeHelp),
 			forms.Select("interval").Label("Every").Required().Default("month").Options(map[string]string{"month": "Month", "year": "Year"}),
 			forms.TextInput("interval_count").Label("Number of months or years").Numeric().Default("1"),
 			forms.Toggle("per_seat").Label("Per seat"),
@@ -481,8 +510,12 @@ func PricesResource(b *saas.Billing) *filament.BaseResource[*PriceRow] {
 		if err != nil {
 			return fieldErr("amount", errors.New("enter an amount, e.g. 29.00"))
 		}
+		fee, err := setupFee(data, cur)
+		if err != nil {
+			return err
+		}
 		n, _ := strconv.Atoi(str(data["interval_count"]))
-		_, err = b.CreatePrice(ctx.GoContext(), saas.Price{PlanID: str(data["plan_id"]), Currency: cur, Amount: amount,
+		_, err = b.CreatePrice(ctx.GoContext(), saas.Price{PlanID: str(data["plan_id"]), Currency: cur, Amount: amount, SetupFee: fee,
 			Interval: saas.Interval(str(data["interval"])), IntervalCount: n, PerSeat: truthy(data["per_seat"]),
 			Collection: saas.Collection(str(data["collection"])), GatewayID: str(data["gateway_id"])})
 		if err != nil {
@@ -524,7 +557,7 @@ func priceOptions(b *saas.Billing, publicOnly bool) forms.OptionsFunc {
 			prices, _ := b.Prices(ctx, pl.ID)
 			for _, pr := range prices {
 				if !pr.Archived {
-					out = append(out, forms.Option{Value: pr.ID, Label: pl.Name + " · " + pr.Label()})
+					out = append(out, forms.Option{Value: pr.ID, Label: pl.Name + " · " + pr.LabelWithSetup()})
 				}
 			}
 		}

@@ -147,7 +147,10 @@ When every required step is done, the partner becomes `active`. Only active part
 - **Variables** in the Markdown text:
   - `{{partner.name}}`, `{{partner.kind}}`;
   - `{{tier.name}}`, `{{tier.discount}}`;
-  - `{{commission.rate}}` (the rate the agent actually earns);
+  - `{{commission.rate}}` (the monthly rate the agent actually earns);
+  - `{{terms.setup_rate}}`, `{{terms.monthly_rate}}`, `{{terms.kind}}` (`tier` or `fixed`), `{{terms.tier_clause}}`
+    ("These rates follow your tier…", empty on fixed terms) and `{{terms.rates_table}}` (a Plan | Setup | Monthly
+    table when an agent's program pays differently per plan);
   - `{{payment_terms}}`, `{{date}}`;
   - extra variables set on the version.
 - **Custom terms.**
@@ -165,8 +168,8 @@ When every required step is done, the partner becomes `active`. Only active part
 ## 5. Tiers
 
 - **Benefits:**
-  - commission rate (for agents);
-  - discount (for resellers);
+  - monthly commission rate (for agents) and discount (for resellers: their margin), paid on everything but setup fees;
+  - setup fee rate, paid on setup fees (`Price.SetupFee`, see [billing](billing.md));
   - credit limit and payment terms;
   - free deal registrations, support level, badge.
 - **Criteria**, all of them or any one:
@@ -184,6 +187,13 @@ When every required step is done, the partner becomes `active`. Only active part
   - upgrades apply at once;
   - missing the current tier's criteria is a warning, and *downgrade after* misses in a row (default 2) downgrades;
   - changes apply to invoices issued from then on and are never back-dated: commissions already earned keep their rate.
+- **Changing a tier's rates** doesn't apply at once: the new rates wait in `Tier.Pending` until the first of a month
+  after the notice period (`Settings.RateNoticeDays`, default 30), and `EventTierRatesChanged` lists the partners on
+  the tier's rates so the app can email them. Invoices keep the rates of their issue date. *Cancel rate change* drops
+  a waiting change.
+- **Fixed terms** (`SetTerms`, the partner's *Rates* section): a partner's own setup and monthly rates, above its tier
+  and its program rules (the program's earning window still applies). Tier changes don't move them. `RatesAt` says
+  what a partner earns on a plan at a date; `VarsMismatch` flags agreement variables that no longer match it.
 - **A pin** keeps a partner on a tier, with a reason and an optional end date. When the end date passes, the next review evaluates the partner again.
 - **Progress** (`Progress`, the *Next tier* widget) shows the partner, for example "USD 8,200.00 of USD 10,000.00" or "3 of 5".
 
@@ -291,7 +301,7 @@ Invoices go to the customer from the platform, at list price. *Pay link* gives t
 
 ### Margin
 
-- **What it earns.** Every paid invoice of a reseller's customer earns a `margin` record: the tier discount (at the invoice's issue date) of the paid amount before tax.
+- **What it earns.** Every paid invoice of a reseller's customer earns a `margin` record: the tier discount (at the invoice's issue date) of the paid amount before tax, and the tier's setup rate of its setup fee (fixed terms replace both).
 - **How it's handled.** Margin goes through the same machinery as commissions:
   - a hold period (*reseller hold days*, default 30);
   - reversal and clawback on refunds and credit notes;

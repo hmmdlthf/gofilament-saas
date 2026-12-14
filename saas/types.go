@@ -204,6 +204,22 @@ func (p *Price) Label() string {
 	return s
 }
 
+// SetupLabel is "+ $250.00 setup" for a price with a setup fee, else "".
+func (p *Price) SetupLabel() string {
+	if p.SetupFee <= 0 {
+		return ""
+	}
+	return "+ " + money(p.SetupFee, p.Currency) + " setup"
+}
+
+// LabelWithSetup is Label followed by SetupLabel.
+func (p *Price) LabelWithSetup() string {
+	if s := p.SetupLabel(); s != "" {
+		return p.Label() + " " + s
+	}
+	return p.Label()
+}
+
 // Customer is the billing side of one tenant.
 type Customer struct {
 	ID string `json:"id"`

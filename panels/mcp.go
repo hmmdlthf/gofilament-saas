@@ -245,7 +245,8 @@ func AdminTools(b *saas.Billing, opts ...ToolOptions) mcp.Provider {
 						for _, pr := range list {
 							if !pr.Archived {
 								prices = append(prices, map[string]any{"id": pr.ID, "price": pr.Label(), "currency": pr.Currency,
-									"amount": money(pr.Amount, pr.Currency), "interval": string(pr.Interval), "per_seat": pr.PerSeat})
+									"amount": money(pr.Amount, pr.Currency), "setup_fee": money(pr.SetupFee, pr.Currency),
+									"interval": string(pr.Interval), "per_seat": pr.PerSeat})
 							}
 						}
 					}

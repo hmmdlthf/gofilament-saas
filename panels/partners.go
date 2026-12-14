@@ -235,6 +235,64 @@ type PartnerRow struct {
 	TaxName       string            `json:"tax_name"`
 	TaxRate       string            `json:"tax_rate"`
 	TaxInclusive  bool              `json:"tax_inclusive"`
+	// Rates: what the partner earns, and its fixed terms for the form.
+	RatesText    string `json:"rates_text"`
+	VarsWarning  string `json:"vars_warning"`
+	TermsFixed   bool   `json:"terms_fixed"`
+	TermsSetup   string `json:"terms_setup_rate_pct"`
+	TermsMonthly string `json:"terms_monthly_rate_pct"`
+}
+
+// saveTerms applies the Rates section of the partner form, when sent.
+func saveTerms(ctx context.Context, m *partners.Manager, id string, data map[string]any) error {
+	v, ok := data["terms_fixed"]
+	if !ok {
+		return nil
+	}
+	p, err := m.Partner(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !truthy(v) {
+		if p.Terms == nil {
+			return nil
+		}
+		_, err = m.SetTerms(ctx, id, nil, actor(ctx))
+		return pErr(err)
+	}
+	setup, err := bp(data["terms_setup_rate_pct"])
+	if err != nil {
+		return pFieldErr("terms_setup_rate_pct", err)
+	}
+	monthly, err := bp(data["terms_monthly_rate_pct"])
+	if err != nil {
+		return pFieldErr("terms_monthly_rate_pct", err)
+	}
+	t := &partners.Terms{SetupRate: setup, MonthlyRate: monthly}
+	if c := p.Terms; c != nil {
+		if c.SetupRate == setup && c.MonthlyRate == monthly {
+			return nil
+		}
+		t.Duration, t.Months = c.Duration, c.Months
+	}
+	if _, err := m.SetTerms(ctx, id, t, actor(ctx)); err != nil {
+		return pFieldErr("terms_setup_rate_pct", err)
+	}
+	return nil
+}
+
+// ratesText says what a partner earns: "Fixed: 35% setup, 18% monthly".
+func ratesText(ctx context.Context, m *partners.Manager, p *partners.Partner) string {
+	r, err := m.RatesAt(ctx, p, "", time.Now())
+	if err != nil {
+		return "No commission rule covers its plans"
+	}
+	label := map[string]string{partners.SourceFixed: "Fixed", partners.SourceRule: "Program", partners.SourceTier: "Tier"}[r.Source]
+	if r.Flat {
+		return label + ": " + payment.FormatMoney(r.MonthlyAmount, r.Currency) + " monthly, " +
+			payment.FormatMoney(r.SetupAmount, r.Currency) + " on a setup fee"
+	}
+	return label + ": " + pct0(r.Setup) + " setup, " + pct0(r.Monthly) + " monthly"
 }
 
 func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, detail bool) *PartnerRow {
@@ -248,6 +306,11 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 	}
 	if t, err := m.Tier(ctx, p.TierID); err == nil {
 		row.TierName = t.Name
+	}
+	if p.Terms != nil {
+		row.TermsFixed = true
+		row.TermsSetup = strings.TrimSuffix(pct0(p.Terms.SetupRate), "%")
+		row.TermsMonthly = strings.TrimSuffix(pct0(p.Terms.MonthlyRate), "%")
 	}
 	if p.Pin != nil {
 		row.PinText = "Pinned: " + p.Pin.Reason
@@ -315,6 +378,10 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 	}
 	row.LogText = strings.Join(ll, "\n")
 	row.Restricted, _ = m.Restricted(ctx, p.ID)
+	if p.Kind == partners.Agent || p.Mode() == partners.PlatformBills {
+		row.RatesText = ratesText(ctx, m, p)
+	}
+	row.VarsWarning = strings.Join(m.VarsMismatch(ctx, p), "\n")
 	return row
 }
 
@@ -357,6 +424,8 @@ func partnerInfolist(i *infolists.Infolist) *infolists.Infolist {
 		),
 		infolists.Section("Program").Columns(3).Schema(
 			infolists.TextEntry("tier_name").Label("Tier"),
+			infolists.TextEntry("rates_text").Label("Rates"),
+			infolists.TextEntry("vars_warning").Label("Agreement check"),
 			infolists.TextEntry("pin_text").Label("Tier pin"),
 			infolists.TextEntry("restricted").Label("Restricted"),
 			infolists.TextEntry("checklist_text").Label("Onboarding"),
@@ -606,6 +675,11 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 					"Currency → amount in cents, e.g. USD → 500000. Blank: the tier's limit."),
 				help(forms.KeyValue("vars_data").Label("Agreement variables"), "Negotiated terms for this partner, e.g. commission.rate → 30%. Publish custom terms to use them."),
 			),
+			forms.Section("Rates").Description("Fixed rates replace the tier's and the program's, and don't change with the tier. They apply to invoices issued from now; publish a new agreement version so the partner accepts them.").Columns(3).Schema(
+				forms.Toggle("terms_fixed").Label("Fixed rates"),
+				forms.TextInput("terms_setup_rate_pct").Label("Setup fee rate (%)"),
+				forms.TextInput("terms_monthly_rate_pct").Label("Monthly rate (%)"),
+			),
 			forms.Section("Tax on its own invoices").Description("Partner-billed resellers and distributors.").Columns(3).Schema(taxFields()...),
 		)
 	})
@@ -668,6 +742,9 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 		})
 		if err != nil {
 			return pFieldErr("tenant_id", err)
+		}
+		if err := saveTerms(ctx.GoContext(), m, id, data); err != nil {
+			return err
 		}
 		if mode := partners.BillingMode(str(data["billing_mode"])); mode != "" {
 			if p, err := m.Partner(ctx.GoContext(), id); err == nil && p.Kind != partners.Agent && p.Mode() != mode {
@@ -791,7 +868,17 @@ type TierRow struct {
 	CriteriaText string           `json:"criteria_text"`
 	RateText     string           `json:"commission_rate_pct"`
 	DiscountText string           `json:"discount_pct"`
+	SetupText    string           `json:"setup_rate_pct"`
+	RateChange   string           `json:"rate_change_text"`
 	CriteriaData []map[string]any `json:"criteria_items"`
+}
+
+// pct0 is pctText with "0%" for zero.
+func pct0(bp int) string {
+	if bp == 0 {
+		return "0%"
+	}
+	return pctText(bp)
 }
 
 func criterionText(c partners.Criterion) string {
@@ -805,9 +892,25 @@ func criterionText(c partners.Criterion) string {
 }
 
 func tierRow(t *partners.Tier) *TierRow {
-	r := &TierRow{Tier: t, KindLabel: t.Kind.Label(), RateText: strings.TrimSuffix(pctText(t.CommissionRate), "%"),
-		DiscountText: strings.TrimSuffix(pctText(t.Discount), "%")}
+	// the form shows the rates the tier is moving to, so saving it as it is
+	// keeps that change
+	setup, rate, disc := t.SetupRate, t.CommissionRate, t.Discount
+	if c := t.Pending; c != nil {
+		setup, rate, disc = c.SetupRate, c.CommissionRate, c.Discount
+	}
+	r := &TierRow{Tier: t, KindLabel: t.Kind.Label(), RateText: strings.TrimSuffix(pctText(rate), "%"),
+		DiscountText: strings.TrimSuffix(pctText(disc), "%"), SetupText: strings.TrimSuffix(pctText(setup), "%")}
+	if c := t.Pending; c != nil {
+		monthly := pct0(c.CommissionRate) + " commission"
+		if t.Kind != partners.Agent {
+			monthly = pct0(c.Discount) + " discount"
+		}
+		r.RateChange = pct0(c.SetupRate) + " setup, " + monthly + " from " + day(c.From)
+	}
 	var b []string
+	if t.SetupRate > 0 {
+		b = append(b, pctText(t.SetupRate)+" on setup fees")
+	}
 	if t.CommissionRate > 0 {
 		b = append(b, pctText(t.CommissionRate)+" commission")
 	}
@@ -845,6 +948,7 @@ func (r *TierRow) MarshalJSON() ([]byte, error) {
 	_ = json.Unmarshal(b, &m)
 	m["kind_label"], m["benefits"], m["criteria_text"] = r.KindLabel, r.Benefits, r.CriteriaText
 	m["commission_rate_pct"], m["discount_pct"], m["criteria_items"] = r.RateText, r.DiscountText, r.CriteriaData
+	m["setup_rate_pct"], m["rate_change_text"] = r.SetupText, r.RateChange
 	return json.Marshal(m)
 }
 
@@ -866,7 +970,15 @@ func tiersResource(m *partners.Manager) *filament.BaseResource[*TierRow] {
 			tables.TextColumn[*TierRow]("rank").Label("Rank"),
 			tables.TextColumn[*TierRow]("benefits").Label("Benefits"),
 			tables.TextColumn[*TierRow]("criteria_text").Label("To reach it"),
-		).Actions(tables.ViewAction[*TierRow](), tables.EditAction[*TierRow]())
+			tables.TextColumn[*TierRow]("rate_change_text").Label("Rate change"),
+		).Actions(tables.ViewAction[*TierRow](), tables.EditAction[*TierRow](),
+			tables.Action[*TierRow]("cancel_rate_change").Label("Cancel rate change").Icon("heroicon-x-circle").Color("danger").
+				Visible(func(t *TierRow) bool { return t.Pending != nil }).
+				RequiresConfirmation().ModalDescription("The tier keeps its current rates. Partners were told of the change by email, so tell them it is off.").
+				Handle(func(ctx context.Context, t *TierRow, _ map[string]any) error {
+					_, err := m.CancelRateChange(ctx, t.ID)
+					return pErr(err)
+				}).SuccessMessage("Rate change canceled"))
 	})
 	res.Form(func(f *forms.Form) *forms.Form {
 		return f.Schema(
@@ -876,9 +988,10 @@ func tiersResource(m *partners.Manager) *filament.BaseResource[*TierRow] {
 				forms.TextInput("key").Label("Key").Required().HelperText("Lowercase, e.g. gold"),
 				forms.TextInput("rank").Label("Rank").Numeric().Required().HelperText("Higher is better. The lowest is where partners start."),
 			),
-			forms.Section("Benefits").Columns(2).Schema(
-				forms.TextInput("commission_rate_pct").Label("Commission rate (%)").HelperText("For agents, when a program rule has no rate."),
-				forms.TextInput("discount_pct").Label("Discount off list price (%)").HelperText("For resellers."),
+			forms.Section("Benefits").Description("A change to an existing tier's rates applies from the first of a month after the notice period, and its partners are emailed. Partners on fixed rates are not affected.").Columns(2).Schema(
+				forms.TextInput("commission_rate_pct").Label("Monthly commission rate (%)").HelperText("For agents, when a program rule has no rate."),
+				forms.TextInput("discount_pct").Label("Monthly discount off list price (%)").HelperText("For resellers: their margin on monthly fees."),
+				forms.TextInput("setup_rate_pct").Label("Setup fee rate (%)").HelperText("Paid on setup fees: agents' commission, resellers' margin."),
 				forms.TextInput("payment_terms_days").Label("Payment terms (days)").Numeric(),
 				forms.TextInput("free_deals").Label("Free deal registrations").Numeric(),
 				forms.TextInput("support").Label("Support level"),
@@ -900,6 +1013,7 @@ func tiersResource(m *partners.Manager) *filament.BaseResource[*TierRow] {
 			infolists.TextEntry("name").Label("Tier").Weight("bold"), infolists.TextEntry("kind_label").Label("Kind"),
 			infolists.TextEntry("rank").Label("Rank"), infolists.TextEntry("benefits").Label("Benefits"),
 			infolists.TextEntry("criteria_text").Label("To reach it"), infolists.TextEntry("support").Label("Support"),
+			infolists.TextEntry("rate_change_text").Label("Rate change"),
 		))
 	})
 	save := func(ctx *filament.Context, id string, data map[string]any) error {
@@ -911,11 +1025,15 @@ func tiersResource(m *partners.Manager) *filament.BaseResource[*TierRow] {
 		if err != nil {
 			return pFieldErr("discount_pct", err)
 		}
+		setup, err := bp(data["setup_rate_pct"])
+		if err != nil {
+			return pFieldErr("setup_rate_pct", err)
+		}
 		rank, _ := strconv.Atoi(str(data["rank"]))
 		terms, _ := strconv.Atoi(str(data["payment_terms_days"]))
 		deals, _ := strconv.Atoi(str(data["free_deals"]))
 		t := &partners.Tier{ID: id, Kind: partners.Kind(str(data["kind"])), Key: str(data["key"]), Name: str(data["name"]), Rank: rank,
-			CommissionRate: rate, Discount: disc, PaymentTermsDays: terms, FreeDeals: deals, Support: str(data["support"]),
+			CommissionRate: rate, Discount: disc, SetupRate: setup, PaymentTermsDays: terms, FreeDeals: deals, Support: str(data["support"]),
 			Badge: str(data["badge"]), MatchAny: truthy(data["match_any"]), WhiteLabel: truthy(data["white_label"])}
 		for _, it := range items(data["criteria_items"]) {
 			c := partners.Criterion{Metric: partners.Metric(str(it["metric"])), Currency: strings.ToUpper(str(it["currency"]))}
@@ -1209,10 +1327,17 @@ func programRow(ctx context.Context, m *partners.Manager, p *partners.Program) *
 		var what string
 		if x.Type == partners.Flat {
 			what = payment.FormatMoney(x.Amount, x.Currency)
-		} else if x.Rate == 0 {
-			what = "tier rate"
+			if x.SetupAmount > 0 {
+				what += " (+ " + payment.FormatMoney(x.SetupAmount, x.Currency) + " on setup fees)"
+			}
 		} else {
-			what = pctText(x.Rate)
+			what = "tier rate"
+			if x.Rate > 0 {
+				what = pctText(x.Rate)
+			}
+			if x.SetupRate > 0 {
+				what += " (" + pctText(x.SetupRate) + " on setup fees)"
+			}
 		}
 		when := durationLabels[string(x.Duration)]
 		if x.Duration == partners.Recurring {
@@ -1232,9 +1357,13 @@ func programRow(ctx context.Context, m *partners.Manager, p *partners.Program) *
 		}
 		lines = append(lines, what+", "+strings.ToLower(when)+scope)
 		item := map[string]any{"plan_id": x.PlanID, "tier_id": x.TierID, "type": string(x.Type), "rate": pctText(x.Rate),
-			"currency": x.Currency, "duration": string(x.Duration), "months": strconv.Itoa(x.Months)}
+			"setup_rate": pctText(x.SetupRate),
+			"currency":   x.Currency, "duration": string(x.Duration), "months": strconv.Itoa(x.Months)}
 		if x.Type == partners.Flat {
 			item["amount"] = payment.Decimal(x.Amount, x.Currency)
+			if x.SetupAmount > 0 {
+				item["setup_amount"] = payment.Decimal(x.SetupAmount, x.Currency)
+			}
 		}
 		r.RuleItems = append(r.RuleItems, item)
 	}
@@ -1274,8 +1403,10 @@ func programsResource(m *partners.Manager) *filament.BaseResource[*ProgramRow] {
 			forms.Section("Commission rules").Description("The most specific rule wins: plan and tier, then plan, then tier, then neither.").Schema(
 				forms.Repeater("rule_items").Label("Rules").Grid(4).AddActionLabel("Add a rule").Schema(
 					forms.Select("type").Label("Type").Required().Default("percent").Options(map[string]string{"percent": "Percent", "flat": "Flat amount"}),
-					forms.TextInput("rate").Label("Rate (%)").HelperText("Blank: the agent's tier rate."),
+					forms.TextInput("rate").Label("Monthly rate (%)").HelperText("Blank: the agent's tier rate."),
+					forms.TextInput("setup_rate").Label("Setup fee rate (%)").HelperText("Blank: the agent's tier rate."),
 					forms.TextInput("amount").Label("Flat amount"),
+					forms.TextInput("setup_amount").Label("Flat amount on a setup fee"),
 					forms.TextInput("currency").Label("Currency (flat)"),
 					forms.Select("duration").Label("Earns on").Required().Default("lifetime").Options(durationLabels),
 					forms.TextInput("months").Label("Months (recurring)").Numeric(),
@@ -1319,9 +1450,17 @@ func programsResource(m *partners.Manager) *filament.BaseResource[*ProgramRow] {
 			if r.Rate, err = bp(it["rate"]); err != nil {
 				return pFieldErr("rule_items", err)
 			}
+			if r.SetupRate, err = bp(it["setup_rate"]); err != nil {
+				return pFieldErr("rule_items", err)
+			}
 			if r.Type == partners.Flat {
 				if r.Amount, err = payment.ParseDecimal(str(it["amount"]), payPick(r.Currency, "USD")); err != nil {
 					return pFieldErr("rule_items", errors.New("enter the flat amount, e.g. 50.00"))
+				}
+				if s := strings.TrimSpace(str(it["setup_amount"])); s != "" {
+					if r.SetupAmount, err = payment.ParseDecimal(s, payPick(r.Currency, "USD")); err != nil {
+						return pFieldErr("rule_items", errors.New("enter the setup amount, e.g. 100.00"))
+					}
 				}
 			}
 			r.Months, _ = strconv.Atoi(str(it["months"]))
@@ -1366,6 +1505,7 @@ type CommissionRow struct {
 	NetText     string `json:"net_text"`
 	BaseText    string `json:"base_text"`
 	RateText    string `json:"rate_text"`
+	SetupText   string `json:"setup_text"`
 	Hold        string `json:"hold"`
 	Created     string `json:"created"`
 	Reversed    string `json:"reversed_text"`
@@ -1375,6 +1515,12 @@ type CommissionRow struct {
 func commissionRow(ctx context.Context, m *partners.Manager, c *partners.Commission) *CommissionRow {
 	r := &CommissionRow{Commission: c, KindLabel: c.Label(), AmountText: payment.FormatMoney(c.Amount, c.Currency), NetText: payment.FormatMoney(c.Net(), c.Currency),
 		BaseText: payment.FormatMoney(c.Base, c.Currency), RateText: pctText(c.Rate), Created: day(c.CreatedAt), Hold: day(c.HoldUntil)}
+	if c.SetupBase > 0 {
+		r.SetupText = payment.FormatMoney(c.SetupAmount, c.Currency) + " on " + payment.FormatMoney(c.SetupBase, c.Currency)
+		if c.SetupRate > 0 {
+			r.SetupText += " (" + pctText(c.SetupRate) + ")"
+		}
+	}
 	if p, err := m.Partner(ctx, c.PartnerID); err == nil {
 		r.PartnerName = p.Name
 	}
@@ -1449,8 +1595,9 @@ func commissionsResource(m *partners.Manager, _ string) *filament.BaseResource[*
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
 		return i.Schema(infolists.Section("Commission").Columns(3).Schema(
 			infolists.TextEntry("partner_name").Label("Partner"), infolists.TextEntry("invoice_number").Label("Invoice"),
-			infolists.TextEntry("customer").Label("Customer"), infolists.TextEntry("base_text").Label("On (before tax)"),
-			infolists.TextEntry("rate_text").Label("Rate"), infolists.TextEntry("amount_text").Label("Earned"),
+			infolists.TextEntry("customer").Label("Customer"), infolists.TextEntry("base_text").Label("On monthly fees (before tax)"),
+			infolists.TextEntry("rate_text").Label("Monthly rate"), infolists.TextEntry("setup_text").Label("On the setup fee"),
+			infolists.TextEntry("amount_text").Label("Earned"),
 			infolists.TextEntry("net_text").Label("After reversals"), infolists.TextEntry("status").Label("Status"),
 			infolists.TextEntry("hold").Label("Hold until"), infolists.TextEntry("flag").Label("Flag"),
 			infolists.TextEntry("reversed_text").Label("Reversals"), infolists.TextEntry("void_reason").Label("Void reason"),
