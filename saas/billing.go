@@ -218,6 +218,9 @@ func (b *Billing) CreatePrice(ctx context.Context, p Price) (*Price, error) {
 	default:
 		return nil, fmt.Errorf("%w: collection %q", ErrInvalid, p.Collection)
 	}
+	if err := checkSetupFee(&p, p.SetupFee); err != nil {
+		return nil, err
+	}
 	if p.Collection != CollectInvoice && payment.Pick(p.GatewayID, b.gateway) == "" {
 		return nil, fmt.Errorf("%w: the price needs a gateway (or set Options.GatewayID)", ErrInvalid)
 	}
@@ -243,6 +246,36 @@ func (b *Billing) ArchivePrice(ctx context.Context, id string, archived bool) (*
 		}
 		return p, err
 	}
+}
+
+// SetPriceSetupFee changes a price's setup fee (prices are otherwise
+// fixed). It applies to setup fees charged from now on.
+func (b *Billing) SetPriceSetupFee(ctx context.Context, id string, fee int64) (*Price, error) {
+	for attempt := 0; ; attempt++ {
+		p, err := b.store.Price(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkSetupFee(p, fee); err != nil {
+			return nil, err
+		}
+		p.SetupFee, p.UpdatedAt = fee, b.now()
+		err = b.store.UpdatePrice(ctx, p)
+		if errors.Is(err, ErrConflict) && attempt < 3 {
+			continue
+		}
+		return p, err
+	}
+}
+
+func checkSetupFee(p *Price, fee int64) error {
+	switch {
+	case fee < 0:
+		return fmt.Errorf("%w: a setup fee can't be negative", ErrInvalid)
+	case fee > 0 && p.Collection == CollectGateway:
+		return fmt.Errorf("%w: a gateway-run price can't have a setup fee", ErrInvalid)
+	}
+	return nil
 }
 
 // Price returns a price.

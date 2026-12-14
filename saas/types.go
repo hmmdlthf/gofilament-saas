@@ -179,7 +179,12 @@ type Price struct {
 	// Options.GatewayID.
 	GatewayID string `json:"gateway_id,omitempty"`
 	// PerSeat prices multiply by the subscription's quantity.
-	PerSeat   bool      `json:"per_seat,omitempty"`
+	PerSeat bool `json:"per_seat,omitempty"`
+	// SetupFee is charged once per customer (minor units, in Currency), on
+	// the first invoice of its first subscription; an upgrade to a price
+	// with a higher fee charges the difference. Gateway-run prices can't
+	// have one.
+	SetupFee  int64     `json:"setup_fee,omitempty"`
 	Archived  bool      `json:"archived"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
