@@ -55,8 +55,12 @@ type Options struct {
 	// ReturnURL is where customers land after saving a card or paying an
 	// invoice; default BaseURL.
 	ReturnURL func(c *Customer) string
-	Now       func() time.Time
-	Logger    *slog.Logger
+	// SetupWindow is how long after a customer was last billed a new
+	// subscription still counts as a return and pays no setup fee again;
+	// default 365 days.
+	SetupWindow time.Duration
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // Billing runs plans, customers and subscriptions.
@@ -78,6 +82,8 @@ type Billing struct {
 	returnURL func(c *Customer) string
 	now       func() time.Time
 	log       *slog.Logger
+	// setupWindow: see Options.SetupWindow.
+	setupWindow time.Duration
 	// beforeRenewal hooks run before a period is renewed (BeforeRenewal).
 	beforeRenewal []func(ctx context.Context, s *Subscription)
 }
@@ -98,7 +104,10 @@ func New(opts Options) (*Billing, error) {
 	b := &Billing{store: opts.Store, payments: opts.Payments, invoices: opts.Invoices, issuer: opts.IssuerID,
 		gateway: opts.GatewayID, features: opts.Features, tax: opts.Tax, dunning: opts.Dunning, invDays: opts.InvoiceDays,
 		linkKey: opts.LinkKey, baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(opts.Prefix, "/"),
-		returnURL: opts.ReturnURL, now: opts.Now, log: opts.Logger}
+		returnURL: opts.ReturnURL, now: opts.Now, log: opts.Logger, setupWindow: opts.SetupWindow}
+	if b.setupWindow <= 0 {
+		b.setupWindow = 365 * 24 * time.Hour
+	}
 	if len(b.dunning) == 0 {
 		b.dunning = []time.Duration{24 * time.Hour, 72 * time.Hour, 120 * time.Hour}
 	}
@@ -619,6 +628,14 @@ func (b *Billing) periodInvoice(ctx context.Context, s *Subscription, c *Custome
 
 // issue creates, credits and finalizes an invoice for a subscription.
 func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref string, lines []invoice.Line) (*invoice.Invoice, error) {
+	if fresh, err := b.store.Customer(ctx, c.ID); err == nil {
+		c = fresh
+	}
+	setup, reset := b.setupLine(ctx, c, s)
+	lines = tagRecurring(lines)
+	if setup != nil {
+		lines = append(lines, *setup)
+	}
 	draft, err := b.invoices.CreateDraft(ictx(ctx), invoice.Invoice{IssuerID: b.issuer, Currency: s.Currency,
 		Customer: c.party(), Ref: ref, Lines: lines,
 		Meta: map[string]string{"saas_subscription": s.ID, "saas_customer": c.ID}})
@@ -646,7 +663,14 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 			}
 		}
 	}
-	return b.invoices.Finalize(ictx(ctx), draft.ID)
+	inv, err := b.invoices.Finalize(ictx(ctx), draft.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.recordSetup(ctx, c.ID, s.Currency, setup, reset); err != nil {
+		return nil, err
+	}
+	return inv, nil
 }
 
 // collect charges an open invoice to the customer's card and records the

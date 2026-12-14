@@ -75,6 +75,14 @@ func (b *Billing) subscribeEvents() {
 		}
 		return nil
 	})
+	b.listen(invoice.EventVoided, func(p any) error {
+		if e, ok := p.(invoice.Event); ok && e.Invoice != nil && e.Invoice.Meta["saas_customer"] != "" {
+			if err := b.setupVoided(bg, e.Invoice); err != nil {
+				b.log.Error("saas: invoice voided", "invoice", e.Invoice.ID, "error", err)
+			}
+		}
+		return nil
+	})
 	b.listen(invoice.EventPaid, func(p any) error {
 		if e, ok := p.(invoice.Event); ok && e.Invoice != nil && e.Invoice.Meta["saas_subscription"] != "" {
 			if _, err := b.invoicePaid(bg, e.Invoice.ID); err != nil {

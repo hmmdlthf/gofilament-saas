@@ -219,11 +219,18 @@ type Customer struct {
 	PaymentMethodID string `json:"payment_method_id,omitempty"`
 	// Credit is money owed to the customer per currency (from downgrades),
 	// taken off the next invoices.
-	Credit    map[string]int64  `json:"credit,omitempty"`
-	Meta      map[string]string `json:"meta,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	Version   int               `json:"version"`
+	Credit map[string]int64 `json:"credit,omitempty"`
+	// SetupCharged is the setup fee already charged per currency (on
+	// invoices that weren't voided): a later subscription or upgrade pays
+	// only what a higher fee adds. SetupLastActive is when the customer was
+	// last invoiced; a new subscription more than Options.SetupWindow after
+	// it pays the setup fee again.
+	SetupCharged    map[string]int64  `json:"setup_charged,omitempty"`
+	SetupLastActive time.Time         `json:"setup_last_active,omitzero"`
+	Meta            map[string]string `json:"meta,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	Version         int               `json:"version"`
 }
 
 // Status is where a subscription stands.
