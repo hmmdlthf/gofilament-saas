@@ -1,0 +1,91 @@
+package panels
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/golaravel/gofilament-saas/partners"
+	"github.com/golaravel/gofilament/pkg/filament"
+	"github.com/golaravel/gofilament/pkg/widgets"
+)
+
+// funnelWidget is the joining funnel of the last 90 days, per kind.
+func funnelWidget(m *partners.Manager) *widgets.TableWidget {
+	return widgets.NewTableWidget("Partner funnel").Description("Last 90 days").
+		Columns(
+			widgets.TableWidgetColumn{Name: "kind", Label: "Kind"},
+			widgets.TableWidgetColumn{Name: "invited", Label: "Invited", Format: "number"},
+			widgets.TableWidgetColumn{Name: "applied", Label: "Applied", Format: "number"},
+			widgets.TableWidgetColumn{Name: "approved", Label: "Approved", Format: "number"},
+			widgets.TableWidgetColumn{Name: "active", Label: "Active", Format: "number"},
+		).
+		Rows(func(ctx *filament.Context) []map[string]any {
+			f, err := m.Funnel(ctx.GoContext(), m.Now().Add(-90*24*time.Hour))
+			if err != nil {
+				return nil
+			}
+			var rows []map[string]any
+			for _, x := range f {
+				rows = append(rows, map[string]any{"kind": x.Kind.Label(), "invited": x.Invited, "applied": x.Applied,
+					"approved": x.Approved, "active": x.Active})
+			}
+			return rows
+		})
+}
+
+var attentionLabels = map[string]string{partners.AttentionApplication: "Application", partners.AttentionOnboarding: "Onboarding",
+	partners.AttentionInvitation: "Invitation", partners.AttentionAgreement: "Agreement", partners.AttentionBalance: "Balance"}
+
+// attentionWidget lists what the partner team should look at.
+func attentionWidget(m *partners.Manager) *widgets.TableWidget {
+	return widgets.NewTableWidget("Needs attention").EmptyText("Nothing waiting.").
+		Columns(
+			widgets.TableWidgetColumn{Name: "what", Label: "What"},
+			widgets.TableWidgetColumn{Name: "name", Label: "Partner"},
+			widgets.TableWidgetColumn{Name: "text", Label: ""},
+			widgets.TableWidgetColumn{Name: "since", Label: "Since"},
+		).
+		Rows(func(ctx *filament.Context) []map[string]any {
+			list, err := m.NeedsAttention(ctx.GoContext())
+			if err != nil {
+				return nil
+			}
+			base := strings.TrimRight(ctx.Panel().GetPath(), "/") + "/#/resources/"
+			var rows []map[string]any
+			for _, a := range list {
+				url := base + "partners/" + a.PartnerID + "/view"
+				switch {
+				case a.What == partners.AttentionApplication:
+					url = base + "partner-applications/" + a.PartnerID + "/view"
+				case a.InviteID != "":
+					url = base + "partner-invites"
+				}
+				rows = append(rows, map[string]any{"what": attentionLabels[a.What], "name": a.Name, "text": a.Text,
+					"since": a.Since.Format("2 Jan 2006"), widgets.RowURL: url})
+			}
+			return rows
+		})
+}
+
+func joinDays(d []int) string {
+	parts := make([]string, len(d))
+	for i, n := range d {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// parseDays reads "3, 7" (blank: none, so the defaults).
+func parseDays(s string) ([]int, error) {
+	var out []int
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+		n, err := strconv.Atoi(f)
+		if err != nil || n <= 0 {
+			return nil, errors.New("enter whole days separated by commas, e.g. 3, 7")
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
