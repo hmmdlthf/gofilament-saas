@@ -138,6 +138,9 @@ type Partner struct {
 	// tier's and its program's, and tier changes don't move them. Nil
 	// follows the tier (and, for agents, the program).
 	Terms *Terms `json:"terms,omitempty"`
+	// Proposal is a change of terms or billing waiting for the partner to
+	// accept its agreement (partners who signed an agreement re-sign).
+	Proposal *TermsProposal `json:"proposal,omitempty"`
 	// Vars override agreement variables for this partner (negotiated
 	// terms): "commission.rate" → "25%".
 	Vars map[string]string `json:"vars,omitempty"`
@@ -181,8 +184,13 @@ type Partner struct {
 	SuspendedAt time.Time `json:"suspended_at,omitzero"`
 	AtRiskSent  bool      `json:"at_risk_sent,omitempty"`
 
-	ReviewNote   string    `json:"review_note,omitempty"`
-	RejectReason string    `json:"reject_reason,omitempty"`
+	ReviewNote   string `json:"review_note,omitempty"`
+	RejectReason string `json:"reject_reason,omitempty"`
+	// RejectShared: the applicant is told RejectReason.
+	RejectShared bool `json:"reject_shared,omitempty"`
+	// OfferChanges are what approval changed from the invitation's offer
+	// ("Monthly rate: 20% → 18%"), for the approval email.
+	OfferChanges []string  `json:"offer_changes,omitempty"`
 	ReapplyAfter time.Time `json:"reapply_after,omitzero"`
 	StatusReason string    `json:"status_reason,omitempty"`
 	AppliedAt    time.Time `json:"applied_at"`
@@ -364,9 +372,17 @@ type Settings struct {
 	MaxAccessDays int `json:"max_access_days,omitempty"`
 	// FreeEmailDomains are not used for duplicate and self-referral checks
 	// by domain (gmail.com, ...). Default a short list of common ones.
-	FreeEmailDomains []string  `json:"free_email_domains,omitempty"`
-	UpdatedAt        time.Time `json:"updated_at"`
-	Version          int       `json:"version"`
+	FreeEmailDomains []string `json:"free_email_domains,omitempty"`
+	// NotifyEmails are the partner team's addresses: new applications are
+	// sent there (by the app). Empty: the app's default.
+	NotifyEmails []string `json:"notify_emails,omitempty"`
+	// TrainingURL is the training the Getting started page links to.
+	TrainingURL string `json:"training_url,omitempty"`
+	// ResignDays is how long a partner has to accept an agreement for
+	// changed terms (default 30).
+	ResignDays int       `json:"resign_days,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	Version    int       `json:"version"`
 }
 
 // DefaultSteps are the onboarding steps of a kind when Settings has none.
@@ -397,9 +413,17 @@ type Invite struct {
 	UsedAt    time.Time `json:"used_at,omitzero"`
 	PartnerID string    `json:"partner_id,omitempty"`
 	// ParentID is the distributor inviting a reseller of its own.
-	ParentID  string    `json:"parent_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	Version   int       `json:"version"`
+	ParentID string `json:"parent_id,omitempty"`
+	// Offer is what the invitation offers (nil: the defaults).
+	Offer *Offer `json:"offer,omitempty"`
+	// Sends counts the emails sent (1 + resends).
+	Sends      int       `json:"sends,omitempty"`
+	ResentAt   time.Time `json:"resent_at,omitzero"`
+	ResentBy   string    `json:"resent_by,omitempty"`
+	CanceledAt time.Time `json:"canceled_at,omitzero"`
+	CanceledBy string    `json:"canceled_by,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	Version    int       `json:"version"`
 }
 
 // Agreement is one version of an agreement template.
@@ -421,8 +445,11 @@ type Agreement struct {
 	Vars map[string]string `json:"vars,omitempty"`
 	// Required versions must be accepted even by partners who accepted an
 	// earlier one; after Deadline they are restricted until they do.
-	Required    bool      `json:"required"`
-	Deadline    time.Time `json:"deadline,omitzero"`
+	Required bool      `json:"required"`
+	Deadline time.Time `json:"deadline,omitzero"`
+	// Resign marks the agreement of a proposed change of terms: it applies
+	// only while its partner's Proposal is pending.
+	Resign      bool      `json:"resign,omitempty"`
 	PublishedBy string    `json:"published_by,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	Version     int       `json:"version"`
@@ -1050,6 +1077,7 @@ type Event struct {
 	Commission  *Commission
 	Attribution *Attribution
 	Acceptance  *Acceptance
+	Agreement   *Agreement
 	Invite      *Invite
 	// CustomerInvite is set on the customer invitation events.
 	CustomerInvite *CustomerInvite
@@ -1077,12 +1105,16 @@ type Event struct {
 // Events fired on Options.Events. Every status change fires
 // EventPartnerUpdated and "partners.partner." + the new status.
 const (
-	EventPartnerUpdated     = "partners.partner.updated"
-	EventInvited            = "partners.invited"
-	EventTierChanged        = "partners.tier.changed"
-	EventTierRatesChanged   = "partners.tier.rates_changed"
-	EventTierWarning        = "partners.tier.warning"
-	EventAgreementAccepted  = "partners.agreement.accepted"
+	EventPartnerUpdated    = "partners.partner.updated"
+	EventInvited           = "partners.invited"
+	EventTierChanged       = "partners.tier.changed"
+	EventTierRatesChanged  = "partners.tier.rates_changed"
+	EventTierWarning       = "partners.tier.warning"
+	EventAgreementAccepted = "partners.agreement.accepted"
+	// EventTermsProposed: a partner must accept an agreement for changed
+	// terms (Event.Agreement) by its deadline. Reason "applied" or
+	// "withdrawn" on EventPartnerUpdated ends it.
+	EventTermsProposed      = "partners.terms.proposed"
 	EventAttributed         = "partners.attribution.created"
 	EventAttributionEnded   = "partners.attribution.ended"
 	EventAttributionRefused = "partners.attribution.refused"

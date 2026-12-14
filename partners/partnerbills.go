@@ -909,15 +909,9 @@ func (m *Manager) InviteReseller(ctx context.Context, distributorID, email, name
 	if !m.Enabled(Reseller) {
 		return nil, "", fmt.Errorf("%w: reseller partners", ErrDisabled)
 	}
-	inv, _, err := m.Invite(ctx, Reseller, email, name, d.Name)
-	if err != nil {
-		return nil, "", err
-	}
-	inv, err = change[Invite](ctx, m, kindInvite, inv.ID, func(i *Invite) error { i.ParentID = d.ID; return nil })
-	if err != nil {
-		return nil, "", err
-	}
-	return inv, m.InviteLink(inv), nil
+	// it buys from the distributor: the offer says so
+	return m.InviteWith(ctx, InviteRequest{Kind: Reseller, Email: email, Name: name, By: d.Name, ParentID: d.ID,
+		Offer: &Offer{BillingMode: PartnerBills}})
 }
 
 // Resellers lists a distributor's resellers.

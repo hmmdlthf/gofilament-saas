@@ -552,6 +552,8 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 	r.Payment, r.Brand = myPayment(m, o, group), myBrand(m, o, group)
 	p.Resource(r.Brand).Resource(r.Program).Resource(r.Agreements).Resource(r.Resellers).Resource(r.PriceLists).Resource(r.Statements).
 		Resource(r.ResellerStatement).Resource(r.Payment)
+	gs, gp := gettingStarted(m, o)
+	p.Widgets(gs, gp)
 	return r
 }
 

@@ -189,6 +189,20 @@ func TestPartnerScreens(t *testing.T) {
 		t.Fatal("another tenant sees the program")
 	}
 	a.ok(t, "partner", org, "PUT", "partner-program/"+p.ID, map[string]any{"country": "us", "address": "1 Main St"})
+	// while onboarding the dashboard opens on Getting started: each step,
+	// its state and the screen it is done on
+	widgetsOf := func() string {
+		req := httptest.NewRequest("GET", "http://example.com/partner/api/widgets", nil)
+		req.Header.Set("Authorization", "Bearer t")
+		req.Header.Set("X-Tenant-ID", org)
+		rec := httptest.NewRecorder()
+		a.app.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if w := widgetsOf(); !strings.Contains(w, "Getting started") || !strings.Contains(w, `"url":"/partner/#/resources/partner-agreements"`) ||
+		!strings.Contains(w, `"badge":"To do"`) || !strings.Contains(w, `"badge":"Done"`) || !strings.Contains(w, "Required steps") {
+		t.Fatalf("getting started: %s", w)
+	}
 	_, ags := a.call(t, "partner", org, "GET", "partner-agreements", nil)
 	if !strings.Contains(ags, "To accept") {
 		t.Fatalf("agreements: %s", ags)
@@ -217,6 +231,9 @@ func TestPartnerScreens(t *testing.T) {
 	req.Header.Set("X-Tenant-ID", org)
 	rec := httptest.NewRecorder()
 	a.app.ServeHTTP(rec, req)
+	if w := rec.Body.String(); strings.Contains(w, "Getting started") {
+		t.Fatalf("an active partner still sees Getting started: %s", w)
+	}
 	if w := rec.Body.String(); !strings.Contains(w, `"type":"share"`) || !strings.Contains(w, `"url":"https://app.test/r/agency-news"`) ||
 		!strings.Contains(w, `"label":"Newsletter"`) || !strings.Contains(w, `"qr":["`) {
 		t.Fatalf("share widget: %s", w)

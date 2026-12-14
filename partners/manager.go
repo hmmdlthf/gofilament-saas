@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	gcontext "github.com/golaravel/golaravel/pkg/context"
 	"log/slog"
 	"net/mail"
 	"slices"
@@ -94,8 +95,12 @@ type Options struct {
 	LinkKey []byte
 	// InviteDays is how long invitations last (default 14).
 	InviteDays int
-	Now        func() time.Time
-	Logger     *slog.Logger
+	// RenderApply renders the application page (an HTML document) in the
+	// app's own look; nil (or an empty result) uses the built-in page. The form posts back to
+	// the same address with the fields ApplyPage.V names.
+	RenderApply func(c *gcontext.Context, page *ApplyPage) (string, error)
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // Manager runs the partner programs.
@@ -116,6 +121,7 @@ type Manager struct {
 	provisionCustomer func(ctx context.Context, p *Partner, c NewCustomer) (string, error)
 	customerURL       func(i *CustomerInvite) string
 	inviteTTL         time.Duration
+	renderApplyFn     func(c *gcontext.Context, page *ApplyPage) (string, error)
 	linkKey           []byte
 	customerTax       func(ctx context.Context, p *Partner, c *saas.Customer) *invoice.Tax
 	statementTax      func(ctx context.Context, buyer *Partner) *invoice.Tax
@@ -144,7 +150,7 @@ func New(opts Options) (*Manager, error) {
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
 		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, customerTax: opts.CustomerTax, statementTax: opts.StatementTax,
 		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, lookupTXT: opts.LookupTXT, hosts: &hostCache{},
-		brandDisk: payment.Pick(opts.BrandDisk, "public"), domains: opts.Domains, domainTarget: opts.DomainTarget, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
+		brandDisk: payment.Pick(opts.BrandDisk, "public"), domains: opts.Domains, domainTarget: opts.DomainTarget, renderApplyFn: opts.RenderApply, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour
 	}
@@ -259,6 +265,9 @@ func (m *Manager) Settings(ctx context.Context) (*Settings, error) {
 	}
 	if s.RateNoticeDays <= 0 {
 		s.RateNoticeDays = 30
+	}
+	if s.ResignDays <= 0 {
+		s.ResignDays = 30
 	}
 	if s.TierReview == "" {
 		s.TierReview = "month"
@@ -379,9 +388,10 @@ func (m *Manager) Apply(ctx context.Context, a Application) (*Partner, error) {
 	var inv *Invite
 	if a.Invite != "" {
 		inv, err = get[Invite](ctx, m.store, kindInvite, a.Invite)
-		if err != nil || !inv.UsedAt.IsZero() || now.After(inv.ExpiresAt) || inv.Kind != a.Kind {
+		if err != nil || !inv.UsedAt.IsZero() || !inv.CanceledAt.IsZero() || now.After(inv.ExpiresAt) || inv.Kind != a.Kind {
 			return nil, fmt.Errorf("%w: the invitation is not valid any more", ErrInvalid)
 		}
+		a.Email = inv.Email // the invitation's address
 	} else if mode := set.JoinMode(a.Kind); mode == JoinInvite {
 		return nil, fmt.Errorf("%w: %s partners join by invitation", ErrDisabled, a.Kind)
 	}
@@ -418,29 +428,16 @@ func (m *Manager) Apply(ctx context.Context, a Application) (*Partner, error) {
 			return nil
 		})
 	}
-	m.fire(p, "", "applied")
+	ev := Event{Partner: p, Reason: "applied", Invite: inv}
+	m.dispatch(EventPartnerUpdated, ev)
+	m.dispatch("partners.partner."+string(Applied), ev)
 	return p, nil
 }
 
-// Invite creates an invitation to apply and fires EventInvited with its
-// link, for the app to email.
+// Invite creates an invitation to apply, with no offer (the defaults),
+// and fires EventInvited with its link, for the app to email.
 func (m *Manager) Invite(ctx context.Context, kind Kind, email, name, by string) (*Invite, string, error) {
-	if !m.Enabled(kind) {
-		return nil, "", fmt.Errorf("%w: %s partners", ErrDisabled, kind)
-	}
-	email = strings.ToLower(strings.TrimSpace(email))
-	if _, err := mail.ParseAddress(email); err != nil {
-		return nil, "", fmt.Errorf("%w: a valid email is required", ErrInvalid)
-	}
-	now := m.now()
-	i := &Invite{ID: newID("inv"), Kind: kind, Email: email, Name: strings.TrimSpace(name), By: by,
-		ExpiresAt: now.Add(m.inviteTTL), CreatedAt: now}
-	if err := m.create(ctx, i); err != nil {
-		return nil, "", err
-	}
-	link := m.InviteLink(i)
-	m.dispatch(EventInvited, Event{Invite: i, Link: link})
-	return i, link, nil
+	return m.InviteWith(ctx, InviteRequest{Kind: kind, Email: email, Name: name, By: by})
 }
 
 // InviteLink is the application form link of an invitation.
@@ -486,13 +483,15 @@ type PartnerQuery struct {
 	Status   Status
 	Statuses []Status
 	Search   string
-	Page     int
-	PerPage  int
+	// Oldest lists the oldest first (waiting applications).
+	Oldest  bool
+	Page    int
+	PerPage int
 }
 
 // Partners lists partners, newest first, and the total.
 func (m *Manager) Partners(ctx context.Context, q PartnerQuery) ([]*Partner, int, error) {
-	f := Filter{K1: string(q.Kind), K2: string(q.Status), Search: q.Search, Page: q.Page, PerPage: q.PerPage}
+	f := Filter{K1: string(q.Kind), K2: string(q.Status), Search: q.Search, Oldest: q.Oldest, Page: q.Page, PerPage: q.PerPage}
 	for _, s := range q.Statuses {
 		f.K2In = append(f.K2In, string(s))
 	}
@@ -571,17 +570,69 @@ type ApproveRequest struct {
 	ProgramID string
 	// BillingMode of a reseller; default PlatformBills.
 	BillingMode BillingMode
-	Note        string
-	By          string
+	// TermsKind is "tier", "fixed" (Terms) or blank: as the invitation
+	// offered (fixed when Terms is set).
+	TermsKind string
+	Terms     *Terms
+	Note      string
+	By        string
 }
 
 // Approve accepts an application: the partner starts onboarding on the
 // chosen tier, the org's tenant is provisioned (Options.ProvisionTenant),
-// and agents get a referral code.
+// and agents get a referral code. Blank choices take the invitation's
+// offer; what differs from it is recorded in Partner.OfferChanges.
 func (m *Manager) Approve(ctx context.Context, id string, req ApproveRequest) (*Partner, error) {
 	p, err := m.Partner(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	var offer *Offer
+	invited := false
+	if p.InviteID != "" {
+		if inv, err := m.InviteByID(ctx, p.InviteID); err == nil {
+			offer, invited = inv.Offer, true
+		}
+	}
+	o := Offer{}
+	if offer != nil {
+		o = *offer
+	}
+	req.TierID = payment.Pick(req.TierID, o.TierID)
+	req.ProgramID = payment.Pick(req.ProgramID, o.ProgramID)
+	if req.BillingMode == "" {
+		req.BillingMode = o.BillingMode
+	}
+	terms := o.Terms
+	switch req.TermsKind {
+	case "tier":
+		terms = nil
+	case "fixed":
+		if req.Terms == nil && o.Terms == nil {
+			return nil, fmt.Errorf("%w: give the fixed rates", ErrInvalid)
+		}
+		if req.Terms != nil {
+			terms = req.Terms
+		}
+	case "":
+		if req.Terms != nil {
+			terms = req.Terms
+		}
+	default:
+		return nil, fmt.Errorf("%w: terms %q", ErrInvalid, req.TermsKind)
+	}
+	if terms != nil {
+		if !validRate(terms.SetupRate) || !validRate(terms.MonthlyRate) {
+			return nil, fmt.Errorf("%w: rates are between 0%% and 100%%", ErrInvalid)
+		}
+		t := *terms
+		t.Since, t.By = m.now(), req.By
+		terms = &t
+	}
+	var changes []string
+	if invited {
+		changes = m.offerChanges(ctx, p.Kind, offer, &Offer{TierID: req.TierID, Terms: terms, BillingMode: req.BillingMode,
+			ProgramID: req.ProgramID})
 	}
 	tierID := req.TierID
 	if tierID == "" {
@@ -599,6 +650,7 @@ func (m *Manager) Approve(ctx context.Context, id string, req ApproveRequest) (*
 	p, err = m.transition(ctx, id, req.By, "", []Status{Applied, UnderReview}, Onboarding, func(p *Partner) error {
 		now := m.now()
 		p.ApprovedAt, p.ReviewedBy, p.ReviewNote, p.ProgramID = now, req.By, req.Note, req.ProgramID
+		p.Terms, p.OfferChanges = terms, changes
 		if p.Kind != Agent && req.BillingMode != "" {
 			if req.BillingMode != PlatformBills && req.BillingMode != PartnerBills {
 				return fmt.Errorf("%w: billing mode %q", ErrInvalid, req.BillingMode)
@@ -635,18 +687,32 @@ func (m *Manager) Approve(ctx context.Context, id string, req ApproveRequest) (*
 	return m.Refresh(ctx, p.ID)
 }
 
-// Reject turns an application down; the applicant can apply again after
-// Settings.ReapplyDays.
+// Reject turns an application down and tells the applicant why; it can
+// apply again after Settings.ReapplyDays.
 func (m *Manager) Reject(ctx context.Context, id, reason, by string) (*Partner, error) {
-	if strings.TrimSpace(reason) == "" {
+	return m.RejectWith(ctx, id, RejectRequest{Reason: reason, Share: true, By: by})
+}
+
+// RejectRequest is a rejection: the reason, and whether the applicant is
+// told it.
+type RejectRequest struct {
+	Reason string
+	Share  bool
+	By     string
+}
+
+// RejectWith turns an application down.
+func (m *Manager) RejectWith(ctx context.Context, id string, req RejectRequest) (*Partner, error) {
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
 		return nil, fmt.Errorf("%w: give a reason", ErrInvalid)
 	}
 	set, err := m.Settings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return m.transition(ctx, id, by, reason, []Status{Applied, UnderReview}, Rejected, func(p *Partner) error {
-		p.RejectReason, p.ReviewedBy = reason, by
+	return m.transition(ctx, id, req.By, reason, []Status{Applied, UnderReview}, Rejected, func(p *Partner) error {
+		p.RejectReason, p.RejectShared, p.ReviewedBy = reason, req.Share, req.By
 		p.ReapplyAfter = m.now().AddDate(0, 0, set.ReapplyDays)
 		return nil
 	})

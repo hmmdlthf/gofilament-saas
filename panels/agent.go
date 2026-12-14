@@ -74,7 +74,8 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 		p.Resource(r.Codes)
 	}
 	p.Resource(r.Customers).Resource(r.Commissions).Resource(r.Payouts).Resource(r.Statement).Resource(r.Account)
-	p.Widgets(r.Stats, r.Progress)
+	gs, gp := gettingStarted(m, o)
+	p.Widgets(gs, gp, r.Stats, r.Progress)
 	if m.Enabled(partners.Agent) {
 		p.Widgets(r.Share)
 	}

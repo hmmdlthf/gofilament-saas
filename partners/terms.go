@@ -147,7 +147,7 @@ func (m *Manager) SetTerms(ctx context.Context, partnerID string, t *Terms, by s
 		c.Since, c.By = m.now(), by
 		t = &c
 	}
-	return m.UpdatePartner(ctx, partnerID, by, func(p *Partner) error {
+	return m.changeTerms(ctx, partnerID, by, func(p *Partner) error {
 		p.Terms = t
 		return nil
 	})
