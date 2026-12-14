@@ -373,6 +373,9 @@ func (m *Manager) attribute(ctx context.Context, p *Partner, prog *Program, req 
 		if prog != nil {
 			a.ProgramID = prog.ID
 		}
+		if p.Kind == Reseller {
+			a.Mode = p.Mode()
+		}
 		err = m.create(ctx, a)
 		if errors.Is(err, ErrDuplicate) {
 			continue // attributed concurrently: look again

@@ -39,12 +39,15 @@ func (m *Manager) resellerOf(ctx context.Context, partnerID string) (*Partner, e
 
 // SetBillingMode sets how a reseller's customers are billed.
 func (m *Manager) SetBillingMode(ctx context.Context, partnerID string, mode BillingMode, by string) (*Partner, error) {
-	if mode != PlatformBills && mode != PartnerBills {
+	if !validMode(mode) {
 		return nil, fmt.Errorf("%w: billing mode %q", ErrInvalid, mode)
 	}
-	return m.changeTerms(ctx, partnerID, by, func(p *Partner) error {
+	p, err := m.changeTerms(ctx, partnerID, by, func(p *Partner) error {
 		if p.Kind == Agent {
 			return fmt.Errorf("%w: agents don't bill", ErrInvalid)
+		}
+		if mode == PartnerPrice && (p.Kind != Reseller || p.ParentID != "") {
+			return fmt.Errorf("%w: only the platform's own resellers can set their prices", ErrInvalid)
 		}
 		if p.BillingMode != mode {
 			p.BillingMode = mode
@@ -52,6 +55,10 @@ func (m *Manager) SetBillingMode(ctx context.Context, partnerID string, mode Bil
 		}
 		return nil
 	})
+	if err == nil {
+		err = m.ensureWholesale(ctx, p)
+	}
+	return p, err
 }
 
 // ---- invitations and consent -----------------------------------------------------------

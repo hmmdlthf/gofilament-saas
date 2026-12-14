@@ -188,6 +188,8 @@ func New(opts Options) (*Manager, error) {
 				}
 			}
 		})
+		// partner-price resellers' customers pay the reseller's prices
+		m.billing.UsePricer(m.pricer)
 	}
 	return m, nil
 }
@@ -265,6 +267,9 @@ func (m *Manager) Settings(ctx context.Context) (*Settings, error) {
 	}
 	if s.RateNoticeDays <= 0 {
 		s.RateNoticeDays = 30
+	}
+	if s.PriceNoticeDays <= 0 {
+		s.PriceNoticeDays = 14
 	}
 	if s.ResignDays <= 0 {
 		s.ResignDays = 30
@@ -652,8 +657,11 @@ func (m *Manager) Approve(ctx context.Context, id string, req ApproveRequest) (*
 		p.ApprovedAt, p.ReviewedBy, p.ReviewNote, p.ProgramID = now, req.By, req.Note, req.ProgramID
 		p.Terms, p.OfferChanges = terms, changes
 		if p.Kind != Agent && req.BillingMode != "" {
-			if req.BillingMode != PlatformBills && req.BillingMode != PartnerBills {
+			if !validMode(req.BillingMode) {
 				return fmt.Errorf("%w: billing mode %q", ErrInvalid, req.BillingMode)
+			}
+			if req.BillingMode == PartnerPrice && (p.Kind != Reseller || p.ParentID != "") {
+				return fmt.Errorf("%w: only the platform's own resellers can set their prices", ErrInvalid)
 			}
 			p.BillingMode = req.BillingMode
 		}
@@ -676,6 +684,9 @@ func (m *Manager) Approve(ctx context.Context, id string, req ApproveRequest) (*
 				return nil, err
 			}
 		}
+	}
+	if err := m.ensureWholesale(ctx, p); err != nil {
+		m.log.Error("partners: wholesale price list", "partner", p.ID, "error", err)
 	}
 	if p.Kind == Agent {
 		if codes, _ := m.Codes(ctx, p.ID); len(codes) == 0 {
@@ -846,6 +857,17 @@ func (m *Manager) checklist(ctx context.Context, p *Partner, set *Settings) ([]S
 		}
 		steps = adj
 	}
+	if p.Kind == Reseller && p.Mode() == PartnerPrice && len(set.Steps[p.Kind]) == 0 {
+		// it sets its own prices before selling
+		var adj []Step
+		for _, s := range steps {
+			adj = append(adj, s)
+			if s.Key == StepPayoutAccount {
+				adj = append(adj, Step{Key: StepPrices, Label: "Your prices", Required: true})
+			}
+		}
+		steps = adj
+	}
 	for _, s := range steps {
 		st := StepState{Step: s}
 		if at, ok := p.Steps[s.Key]; ok {
@@ -877,6 +899,12 @@ func (m *Manager) checklist(ctx context.Context, p *Partner, set *Settings) ([]S
 			st.Done = len(miss) == 0
 			if !st.Done {
 				st.Hint = "Missing: " + strings.Join(miss, ", ")
+			}
+		case StepPrices:
+			st.Auto = true
+			st.Done = len(p.SellPrices) > 0
+			if !st.Done {
+				st.Hint = "Set what your customers pay"
 			}
 		case StepPayoutAccount:
 			if st.Done {
