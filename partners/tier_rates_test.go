@@ -20,7 +20,7 @@ func TestTierRateEditIsDated(t *testing.T) {
 		return nil
 	}))
 	fixed := se.activeAgent(t, "Fixed Co", "fixed@co.test")
-	fixed = must(m.SetTerms(ctx, fixed.ID, &partners.Terms{SetupRate: 5000, MonthlyRate: 2500}, "staff"))
+	fixed = signed(t, m, must(m.SetTerms(ctx, fixed.ID, &partners.Terms{SetupRate: 5000, MonthlyRate: 2500}, "staff")))
 
 	// today is 10 Jan: 30 days' notice → the change applies from 1 March
 	tier := must(m.Tier(ctx, se.agent.TierID))
@@ -98,12 +98,12 @@ func TestAgreementTermsVars(t *testing.T) {
 	if !strings.Contains(text, "Setup 40%, monthly 20% (tier). These rates follow your tier") || strings.Contains(text, "| Plan") {
 		t.Fatalf("tier terms: %q", text)
 	}
-	p := must(m.SetTerms(ctx, se.agent.ID, &partners.Terms{SetupRate: 3500, MonthlyRate: 1800}, "staff"))
+	p := signed(t, m, must(m.SetTerms(ctx, se.agent.ID, &partners.Terms{SetupRate: 3500, MonthlyRate: 1800}, "staff")))
 	if text = m.Render(ctx, a, p); !strings.Contains(text, "Setup 35%, monthly 18% (fixed). \n") {
 		t.Fatalf("fixed terms: %q", text)
 	}
 	// a program that pays differently per plan shows a table
-	p = must(m.SetTerms(ctx, p.ID, nil, "staff"))
+	p = signed(t, m, must(m.SetTerms(ctx, p.ID, nil, "staff")))
 	must(m.SaveProgram(ctx, &partners.Program{ID: must(m.Programs(ctx))[0].ID, Name: "Default", Default: true, HoldDays: 30,
 		Rules: []partners.Rule{{Type: partners.Percent, Duration: partners.Lifetime},
 			{PlanID: se.premium.PlanID, Type: partners.Percent, Rate: 2500, SetupRate: 5000, Duration: partners.Lifetime}}}))

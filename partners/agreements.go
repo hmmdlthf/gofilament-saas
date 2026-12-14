@@ -120,6 +120,9 @@ func (m *Manager) CurrentAgreements(ctx context.Context, p *Partner) ([]*Agreeme
 		if (a.PartnerID != "" && a.PartnerID != p.ID) || (a.TierID != "" && a.TierID != p.TierID) {
 			continue
 		}
+		if a.Resign && (p.Proposal == nil || p.Proposal.AgreementID != a.ID) {
+			continue // a change of terms no longer pending
+		}
 		cur := best[a.Key]
 		if cur == nil || rank(a) > rank(cur) || (rank(a) == rank(cur) && a.VersionNo > cur.VersionNo) {
 			best[a.Key] = a
@@ -208,6 +211,7 @@ func pct(bp int) string {
 
 // Vars are the variables an agreement is rendered with for a partner.
 func (m *Manager) Vars(ctx context.Context, p *Partner, a *Agreement) map[string]string {
+	p = proposed(p, a)
 	v := map[string]string{
 		"partner.name": p.Name, "partner.kind": p.Kind.Label(), "partner.email": p.Email, "partner.country": p.Country,
 		"partner.address": p.Address, "partner.tax_id": p.TaxID, "date": m.now().Format("2 January 2006"),
@@ -302,6 +306,9 @@ func (m *Manager) Accept(ctx context.Context, partnerID, agreementID string, inf
 		p.log(acc.AcceptedAt, payPick(info.UserName, info.UserID), fmt.Sprintf("Accepted %s (version %d)", a.Title, a.VersionNo))
 		return nil
 	})
+	if err := m.applyProposal(ctx, p.ID, a.ID, payPick(info.UserName, info.UserID)); err != nil {
+		return nil, err
+	}
 	m.dispatch(EventAgreementAccepted, Event{Partner: p, Acceptance: acc})
 	if _, err := m.Refresh(ctx, p.ID); err != nil {
 		return nil, err

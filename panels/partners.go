@@ -248,6 +248,8 @@ type PartnerRow struct {
 	ChangesText  string `json:"offer_changes_text"`
 	Waiting      string `json:"waiting"`
 	RejectShared string `json:"reject_shared_text"`
+	// ProposalText: a change of terms waiting for the partner to sign.
+	ProposalText string `json:"proposal_text"`
 }
 
 // saveTerms applies the Rates section of the partner form, when sent.
@@ -335,6 +337,10 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 		}
 	}
 	row.ChangesText = strings.Join(p.OfferChanges, "\n")
+	if p.Proposal != nil {
+		row.ProposalText = m.OfferText(ctx, p.Kind, &partners.Offer{TierID: p.TierID, Terms: p.Proposal.Terms,
+			BillingMode: p.Proposal.BillingMode, ProgramID: p.ProgramID}) + " Waiting for the partner to accept, by " + day(p.Proposal.Deadline) + "."
+	}
 	if p.Status == partners.Rejected {
 		row.RejectShared = map[bool]string{true: "Told the applicant", false: "Not shown to the applicant"}[p.RejectShared]
 	}
@@ -456,6 +462,7 @@ func partnerInfolist(i *infolists.Infolist) *infolists.Infolist {
 		infolists.Section("Program").Columns(3).Schema(
 			infolists.TextEntry("tier_name").Label("Tier"),
 			infolists.TextEntry("rates_text").Label("Rates"),
+			infolists.TextEntry("proposal_text").Label("Proposed change"),
 			infolists.TextEntry("vars_warning").Label("Agreement check"),
 			infolists.TextEntry("pin_text").Label("Tier pin"),
 			infolists.TextEntry("restricted").Label("Restricted"),
@@ -591,6 +598,12 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 					_, err := m.CompleteStep(ctx, p.ID, str(data["step"]), str(data["done"]) != "0", actor(ctx))
 					return pErr(err)
 				}).SuccessMessage("Checklist updated"),
+			tables.Action[*PartnerRow]("withdraw_terms").Label("Withdraw proposed terms").Icon("heroicon-arrow-uturn-left").
+				Visible(func(p *PartnerRow) bool { return p.Proposal != nil }).RequiresConfirmation().
+				Handle(func(ctx context.Context, p *PartnerRow, _ map[string]any) error {
+					_, err := m.WithdrawProposal(ctx, p.ID, actor(ctx))
+					return pErr(err)
+				}).SuccessMessage("Proposed terms withdrawn"),
 			tables.Action[*PartnerRow]("pin").Label("Pin tier").Icon("heroicon-star").Visible(live).
 				Form(func(f *forms.Form) *forms.Form {
 					return f.Schema(
@@ -719,7 +732,7 @@ func partnersResource(m *partners.Manager) *filament.BaseResource[*PartnerRow] {
 					"Currency → amount in cents, e.g. USD → 500000. Blank: the tier's limit."),
 				help(forms.KeyValue("vars_data").Label("Agreement variables"), "Negotiated terms for this partner, e.g. commission.rate → 30%. Publish custom terms to use them."),
 			),
-			forms.Section("Rates").Description("Fixed rates replace the tier's and the program's, and don't change with the tier. They apply to invoices issued from now; publish a new agreement version so the partner accepts them.").Columns(3).Schema(
+			forms.Section("Rates").Description("Fixed rates replace the tier's and the program's, and don't change with the tier. A partner that has signed an agreement is asked to accept the new rates (and is restricted if it hasn't by the deadline); they apply to invoices issued after it accepts. Otherwise they apply at once.").Columns(3).Schema(
 				forms.Toggle("terms_fixed").Label("Fixed rates"),
 				forms.TextInput("terms_setup_rate_pct").Label("Setup fee rate (%)"),
 				forms.TextInput("terms_monthly_rate_pct").Label("Monthly rate (%)"),

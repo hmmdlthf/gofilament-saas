@@ -42,7 +42,7 @@ func (m *Manager) SetBillingMode(ctx context.Context, partnerID string, mode Bil
 	if mode != PlatformBills && mode != PartnerBills {
 		return nil, fmt.Errorf("%w: billing mode %q", ErrInvalid, mode)
 	}
-	return change[Partner](ctx, m, kindPartner, partnerID, func(p *Partner) error {
+	return m.changeTerms(ctx, partnerID, by, func(p *Partner) error {
 		if p.Kind == Agent {
 			return fmt.Errorf("%w: agents don't bill", ErrInvalid)
 		}

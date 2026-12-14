@@ -44,7 +44,7 @@ func TestRatesAt(t *testing.T) {
 
 	// fixed terms beat rules and the tier, on any plan; the earning window
 	// stays the program's unless the terms set one
-	agent = must(m.SetTerms(ctx, agent.ID, &partners.Terms{SetupRate: 3500, MonthlyRate: 1800}, "staff"))
+	agent = signed(t, m, must(m.SetTerms(ctx, agent.ID, &partners.Terms{SetupRate: 3500, MonthlyRate: 1800}, "staff")))
 	if agent.Terms == nil || agent.Terms.Since.IsZero() || agent.Terms.By != "staff" {
 		t.Fatalf("terms %+v", agent.Terms)
 	}
@@ -59,7 +59,7 @@ func TestRatesAt(t *testing.T) {
 		t.Fatalf("fixed terms window: %+v", got)
 	}
 	// back to the tier
-	agent = must(m.SetTerms(ctx, agent.ID, nil, "staff"))
+	agent = signed(t, m, must(m.SetTerms(ctx, agent.ID, nil, "staff")))
 	check("tier again", must(m.RatesAt(ctx, agent, e.pro.PlanID, now)), 4000, 2000, "tier")
 
 	for _, bad := range []partners.Terms{{SetupRate: -1}, {MonthlyRate: 10001}, {Duration: "weekly"}} {
