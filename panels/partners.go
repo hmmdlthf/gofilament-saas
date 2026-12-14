@@ -241,6 +241,13 @@ type PartnerRow struct {
 	TermsFixed   bool   `json:"terms_fixed"`
 	TermsSetup   string `json:"terms_setup_rate_pct"`
 	TermsMonthly string `json:"terms_monthly_rate_pct"`
+	// The invitation's offer, what approval changed, and how long an
+	// application has waited.
+	OfferText    string `json:"offer_text"`
+	OfferNote    string `json:"offer_note"`
+	ChangesText  string `json:"offer_changes_text"`
+	Waiting      string `json:"waiting"`
+	RejectShared string `json:"reject_shared_text"`
 }
 
 // saveTerms applies the Rates section of the partner form, when sent.
@@ -311,6 +318,25 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 		row.TermsFixed = true
 		row.TermsSetup = strings.TrimSuffix(pct0(p.Terms.SetupRate), "%")
 		row.TermsMonthly = strings.TrimSuffix(pct0(p.Terms.MonthlyRate), "%")
+	}
+	if p.Status == partners.Applied || p.Status == partners.UnderReview {
+		days := int(m.Now().Sub(p.AppliedAt).Hours() / 24)
+		row.Waiting = map[bool]string{true: "today", false: strconv.Itoa(days) + " days"}[days < 1]
+		if days == 1 {
+			row.Waiting = "1 day"
+		}
+	}
+	if p.InviteID != "" {
+		if inv, err := m.InviteByID(ctx, p.InviteID); err == nil {
+			row.OfferText = m.OfferText(ctx, p.Kind, inv.Offer)
+			if inv.Offer != nil {
+				row.OfferNote = inv.Offer.Note
+			}
+		}
+	}
+	row.ChangesText = strings.Join(p.OfferChanges, "\n")
+	if p.Status == partners.Rejected {
+		row.RejectShared = map[bool]string{true: "Told the applicant", false: "Not shown to the applicant"}[p.RejectShared]
 	}
 	if p.Pin != nil {
 		row.PinText = "Pinned: " + p.Pin.Reason
@@ -388,8 +414,8 @@ func partnerRow(ctx context.Context, m *partners.Manager, p *partners.Partner, d
 var partnerStatusColors = map[string]string{"applied": "info", "under_review": "warning", "rejected": "danger",
 	"onboarding": "warning", "active": "success", "suspended": "danger", "terminated": "gray"}
 
-func partnerColumns(t *tables.Table[*PartnerRow]) *tables.Table[*PartnerRow] {
-	return t.Columns(
+func partnerColumns(t *tables.Table[*PartnerRow], extra ...tables.ColumnRenderer[*PartnerRow]) *tables.Table[*PartnerRow] {
+	return t.Columns(append([]tables.ColumnRenderer[*PartnerRow]{
 		tables.TextColumn[*PartnerRow]("name").Label("Partner").Weight("bold").Searchable(),
 		tables.TextColumn[*PartnerRow]("kind_label").Label("Kind"),
 		tables.TextColumn[*PartnerRow]("email").Label("Email").Copyable(),
@@ -397,7 +423,7 @@ func partnerColumns(t *tables.Table[*PartnerRow]) *tables.Table[*PartnerRow] {
 		tables.TextColumn[*PartnerRow]("tier_name").Label("Tier"),
 		tables.BadgeColumn[*PartnerRow]("status").Label("Status").Colors(partnerStatusColors),
 		tables.TextColumn[*PartnerRow]("applied").Label("Applied"),
-	)
+	}, extra...)...)
 }
 
 func partnerInfolist(i *infolists.Infolist) *infolists.Infolist {
@@ -419,7 +445,12 @@ func partnerInfolist(i *infolists.Infolist) *infolists.Infolist {
 		infolists.Section("Application").Columns(2).Schema(
 			infolists.TextEntry("fields_text").Label("Answers"),
 			infolists.TextEntry("duplicates").Label("Possible duplicates"),
+			infolists.TextEntry("offer_text").Label("Invited with this offer"),
+			infolists.TextEntry("offer_note").Label("Note in the invitation"),
+			infolists.TextEntry("offer_changes_text").Label("Approved with these changes"),
+			infolists.TextEntry("waiting").Label("Waiting"),
 			infolists.TextEntry("reject_reason").Label("Rejected because"),
+			infolists.TextEntry("reject_shared_text").Label("Reason"),
 			infolists.TextEntry("review_note").Label("Review note"),
 		),
 		infolists.Section("Program").Columns(3).Schema(
@@ -453,7 +484,8 @@ func applicationsResource(m *partners.Manager) *filament.BaseResource[*PartnerRo
 		CanDelete(func(*filament.Context, *PartnerRow) bool { return false }).
 		CanDeleteAny(func(*filament.Context) bool { return false })
 	res.Table(func(t *tables.Table[*PartnerRow]) *tables.Table[*PartnerRow] {
-		return partnerColumns(t).Filters(tables.SelectFilter("kind").Label("Kind").Options(kindOptions(m))).Actions(
+		return partnerColumns(t, tables.TextColumn[*PartnerRow]("waiting").Label("Waiting")).
+			Filters(tables.SelectFilter("kind").Label("Kind").Options(kindOptions(m))).Actions(
 			tables.ViewAction[*PartnerRow](),
 			tables.Action[*PartnerRow]("review").Label("Start review").Icon("heroicon-eye").
 				Visible(func(p *PartnerRow) bool { return p.Status == partners.Applied }).
@@ -463,25 +495,37 @@ func applicationsResource(m *partners.Manager) *filament.BaseResource[*PartnerRo
 				}).SuccessMessage("Under review"),
 			tables.Action[*PartnerRow]("approve").Label("Approve").Icon("heroicon-check").Color("success").
 				Form(func(f *forms.Form) *forms.Form {
-					return f.Schema(
-						help(forms.Select("tier_id").Label("Starting tier"), "Blank: the kind's lowest tier.").OptionsUsing(tierOptions(m, "")),
-						help(forms.Select("program_id").Label("Commission program (agents)"), "Blank: the default program.").
-							OptionsUsing(programOptions(m)),
-						forms.Select("billing_mode").Label("Billing (resellers)").Default("platform_bills").Options(billingModes),
-						forms.Textarea("note").Label("Note"),
-					)
+					return f.Schema(append(offerFields(m, true), forms.Textarea("note").Label("Review note (staff only)"))...)
 				}).
 				Handle(func(ctx context.Context, p *PartnerRow, data map[string]any) error {
-					_, err := m.Approve(ctx, p.ID, partners.ApproveRequest{TierID: str(data["tier_id"]), ProgramID: str(data["program_id"]),
-						BillingMode: partners.BillingMode(str(data["billing_mode"])), Note: str(data["note"]), By: actor(ctx)})
+					// blank fields keep the invitation's offer
+					var base *partners.Offer
+					if p.InviteID != "" {
+						if inv, err := m.InviteByID(ctx, p.InviteID); err == nil {
+							base = inv.Offer
+						}
+					}
+					note := str(data["note"])
+					delete(data, "note")
+					o, err := offerFrom(data, base)
+					if err != nil {
+						return err
+					}
+					req := partners.ApproveRequest{TierID: o.TierID, ProgramID: o.ProgramID, BillingMode: o.BillingMode,
+						TermsKind: "tier", Terms: o.Terms, Note: note, By: actor(ctx)}
+					if o.Terms != nil {
+						req.TermsKind = "fixed"
+					}
+					_, err = m.Approve(ctx, p.ID, req)
 					return pErr(err)
 				}).SuccessMessage("Approved: onboarding started"),
 			tables.Action[*PartnerRow]("reject").Label("Reject").Icon("heroicon-x-mark").Color("danger").
 				Form(func(f *forms.Form) *forms.Form {
-					return f.Schema(forms.Textarea("reason").Label("Reason (sent to the applicant)").Required())
+					return f.Schema(forms.Textarea("reason").Label("Reason").Required(),
+						forms.Toggle("share").Label("Show the reason to the applicant").Default(true))
 				}).
 				Handle(func(ctx context.Context, p *PartnerRow, data map[string]any) error {
-					_, err := m.Reject(ctx, p.ID, str(data["reason"]), actor(ctx))
+					_, err := m.RejectWith(ctx, p.ID, partners.RejectRequest{Reason: str(data["reason"]), Share: truthy(data["share"]), By: actor(ctx)})
 					return pErr(err)
 				}).SuccessMessage("Rejected"),
 		)
@@ -489,7 +533,7 @@ func applicationsResource(m *partners.Manager) *filament.BaseResource[*PartnerRo
 	res.Infolist(partnerInfolist)
 	res.OnList(func(ctx *filament.Context, search, _, _ string, page, perPage int, filters map[string]string) ([]*PartnerRow, int, error) {
 		list, n, err := m.Partners(ctx.GoContext(), partners.PartnerQuery{Kind: partners.Kind(filters["kind"]), Search: search,
-			Statuses: []partners.Status{partners.Applied, partners.UnderReview}, Page: page, PerPage: perPage})
+			Statuses: []partners.Status{partners.Applied, partners.UnderReview}, Oldest: true, Page: page, PerPage: perPage})
 		if err != nil {
 			return nil, 0, err
 		}
@@ -810,8 +854,8 @@ func offerFields(m *partners.Manager, asOffered bool) []forms.Component {
 	return []forms.Component{
 		termsSel,
 		help(forms.Select("tier_id").Label("Tier"), "Blank: the kind's lowest tier."+blank).OptionsUsing(tierOptions(m, "")),
-		forms.TextInput("setup_rate_pct").Label("Setup fee rate (%)").HelperText("Fixed rates only."+blank),
-		forms.TextInput("monthly_rate_pct").Label("Monthly rate (%)").HelperText("Fixed rates only."+blank),
+		forms.TextInput("setup_rate_pct").Label("Setup fee rate (%)").HelperText("Fixed rates only." + blank),
+		forms.TextInput("monthly_rate_pct").Label("Monthly rate (%)").HelperText("Fixed rates only." + blank),
 		help(forms.Select("billing_mode").Label("Billing (resellers)").Options(billingModes), "Blank: we bill the customer."+blank),
 		help(forms.Select("program_id").Label("Commission program (agents)"), "Blank: the default program."+blank).
 			OptionsUsing(programOptions(m)),
@@ -1816,6 +1860,9 @@ type SettingsRow struct {
 	MaxAccessDays  int    `json:"max_access_days"`
 	LastReview     string `json:"last_review"`
 	FieldsJSON     string `json:"fields_json"`
+	NotifyEmails   string `json:"notify_emails"`
+	TrainingURL    string `json:"training_url"`
+	ResignDays     int    `json:"resign_days"`
 	StepsJSON      string `json:"steps_json"`
 	// join_<kind> and paused_<kind>
 	PerKind map[string]any `json:"-"`
@@ -1837,7 +1884,8 @@ func settingsRow(m *partners.Manager, s *partners.Settings) *SettingsRow {
 	r := &SettingsRow{ID: "settings", ReapplyDays: s.ReapplyDays, TierReview: s.TierReview, DowngradeAfter: s.DowngradeAfter,
 		LastReview: day(s.LastTierReview), PerKind: map[string]any{}, HoldDays: s.ResellerHoldDays, PartnerGrace: s.PartnerGraceDays,
 		CustomerGrace: s.CustomerGraceDays, Immediate: s.AllowImmediateTransfers, MaxAccessDays: s.MaxAccessDays,
-		WhiteLabelAll: s.WhiteLabelForAll}
+		WhiteLabelAll: s.WhiteLabelForAll, NotifyEmails: strings.Join(s.NotifyEmails, ", "), TrainingURL: s.TrainingURL,
+		ResignDays: s.ResignDays}
 	var sum []string
 	for _, k := range m.EnabledKinds() {
 		r.PerKind["join_"+string(k)] = string(s.JoinMode(k))
@@ -1886,6 +1934,11 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 		return f.Schema(
 			forms.Section("Programs").Description("Pausing stops applications and new referrals. Existing customers and money owed are untouched.").
 				Columns(2).Schema(perKind...),
+			forms.Section("Onboarding").Columns(3).Schema(
+				forms.TextInput("notify_emails").Label("Partner team emails").HelperText("New applications are emailed here. Separate with commas."),
+				forms.TextInput("training_url").Label("Training link").HelperText("Shown on partners' Getting started page."),
+				forms.TextInput("resign_days").Label("Days to accept changed terms").Numeric().HelperText("Default 30."),
+			),
 			forms.Section("Reviews").Columns(3).Schema(
 				forms.TextInput("reapply_days").Label("Days before a rejected applicant can reapply").Numeric(),
 				forms.Select("tier_review").Label("Tier review").Options(map[string]string{"month": "Monthly", "quarter": "Quarterly"}),
@@ -1940,6 +1993,14 @@ func settingsResource(m *partners.Manager) *filament.BaseResource[*SettingsRow] 
 			s.MaxAccessDays, _ = strconv.Atoi(str(data["max_access_days"]))
 			s.WhiteLabelForAll = truthy(data["white_label_for_all"])
 			s.Fields, s.Steps = fields, steps
+			s.NotifyEmails = nil
+			for _, e := range strings.Split(str(data["notify_emails"]), ",") {
+				if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
+					s.NotifyEmails = append(s.NotifyEmails, e)
+				}
+			}
+			s.TrainingURL = strings.TrimSpace(str(data["training_url"]))
+			s.ResignDays, _ = strconv.Atoi(str(data["resign_days"]))
 			return nil
 		})
 		if err != nil {

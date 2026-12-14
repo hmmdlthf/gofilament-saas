@@ -181,8 +181,13 @@ type Partner struct {
 	SuspendedAt time.Time `json:"suspended_at,omitzero"`
 	AtRiskSent  bool      `json:"at_risk_sent,omitempty"`
 
-	ReviewNote   string    `json:"review_note,omitempty"`
-	RejectReason string    `json:"reject_reason,omitempty"`
+	ReviewNote   string `json:"review_note,omitempty"`
+	RejectReason string `json:"reject_reason,omitempty"`
+	// RejectShared: the applicant is told RejectReason.
+	RejectShared bool `json:"reject_shared,omitempty"`
+	// OfferChanges are what approval changed from the invitation's offer
+	// ("Monthly rate: 20% → 18%"), for the approval email.
+	OfferChanges []string  `json:"offer_changes,omitempty"`
 	ReapplyAfter time.Time `json:"reapply_after,omitzero"`
 	StatusReason string    `json:"status_reason,omitempty"`
 	AppliedAt    time.Time `json:"applied_at"`
@@ -364,9 +369,17 @@ type Settings struct {
 	MaxAccessDays int `json:"max_access_days,omitempty"`
 	// FreeEmailDomains are not used for duplicate and self-referral checks
 	// by domain (gmail.com, ...). Default a short list of common ones.
-	FreeEmailDomains []string  `json:"free_email_domains,omitempty"`
-	UpdatedAt        time.Time `json:"updated_at"`
-	Version          int       `json:"version"`
+	FreeEmailDomains []string `json:"free_email_domains,omitempty"`
+	// NotifyEmails are the partner team's addresses: new applications are
+	// sent there (by the app). Empty: the app's default.
+	NotifyEmails []string `json:"notify_emails,omitempty"`
+	// TrainingURL is the training the Getting started page links to.
+	TrainingURL string `json:"training_url,omitempty"`
+	// ResignDays is how long a partner has to accept an agreement for
+	// changed terms (default 30).
+	ResignDays int       `json:"resign_days,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	Version    int       `json:"version"`
 }
 
 // DefaultSteps are the onboarding steps of a kind when Settings has none.

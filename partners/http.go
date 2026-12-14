@@ -52,15 +52,19 @@ label{display:block;font-weight:600;margin:14px 0 4px}
 input,textarea,select{width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit}
 button{margin-top:20px;background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 18px;font:inherit;font-weight:600;cursor:pointer}
 .err{color:var(--err);margin-bottom:12px}.ok{font-size:17px}
+.offer{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:16px}.offer p{margin:4px 0 0;color:inherit}
+.next{color:var(--muted);padding-left:20px;margin:0 0 8px}
 </style></head><body><main><div class="card">
 {{if .Done}}<h1>Thanks, we have your application</h1><p class="ok">We'll review it and email you at {{.Email}}.</p>
 {{else}}<h1>Become a{{if .An}}n{{end}} {{.Kind}}</h1><p>Tell us about your company. We review every application.</p>
+{{if .OfferText}}<div class="offer"><strong>Your offer</strong><p>{{.OfferText}}</p>{{if .Note}}<p><em>{{.Note}}</em>{{if .InvitedBy}} — {{.InvitedBy}}{{end}}</p>{{end}}</div>{{end}}
+<ol class="next"><li>Apply with this form.</li><li>We review your application and email you.</li><li>You set up your account and partner panel.</li></ol>
 {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
 <form method="post">
 <input type="hidden" name="invite" value="{{.Invite}}">
 <label for="name">Company *</label><input id="name" name="name" required value="{{.V.name}}">
 <label for="contact">Your name</label><input id="contact" name="contact" value="{{.V.contact}}">
-<label for="email">Email *</label><input id="email" name="email" type="email" required value="{{.V.email}}">
+<label for="email">Email *</label><input id="email" name="email" type="email" required value="{{.V.email}}"{{if .EmailFixed}} readonly{{end}}>
 <label for="phone">Phone</label><input id="phone" name="phone" value="{{.V.phone}}">
 <label for="country">Country</label><input id="country" name="country" maxlength="2" placeholder="US" value="{{.V.country}}">
 <label for="website">Website</label><input id="website" name="website" type="url" value="{{.V.website}}">
@@ -74,18 +78,39 @@ button{margin-top:20px;background:var(--accent);color:#fff;border:0;border-radiu
 </form>{{end}}
 </div></main></body></html>`))
 
-type applyPage struct {
-	Kind   string
-	An     bool
-	Invite string
+// ApplyPage is the application form's content, for Options.RenderApply.
+type ApplyPage struct {
+	// Kind is the partner kind; KindLabel its lower-case name ("agent"),
+	// and An whether it takes "an".
+	Kind      Kind
+	KindLabel string
+	An        bool
+	// Invite is the invitation token; Offer, OfferText, Note and InvitedBy
+	// describe it (empty without one). EmailFixed: the email is the
+	// invitation's.
+	Invite     string
+	Offer      *Offer
+	OfferText  string
+	Note       string
+	InvitedBy  string
+	EmailFixed bool
+	// Fields are the kind's extra fields; V the values to show ("name",
+	// "email", ..., "f_<field>").
 	Fields []Field
 	V      map[string]string
 	Error  string
-	Done   bool
-	Email  string
+	// Done: the application was received, for Email.
+	Done  bool
+	Email string
 }
 
-func (m *Manager) applyPage(c *gcontext.Context, k Kind) (*applyPage, error) {
+// applyView is what the built-in template reads.
+type applyView struct {
+	*ApplyPage
+	Kind string
+}
+
+func (m *Manager) applyPage(c *gcontext.Context, k Kind) (*ApplyPage, error) {
 	if !m.Enabled(k) {
 		return nil, ErrDisabled
 	}
@@ -100,10 +125,16 @@ func (m *Manager) applyPage(c *gcontext.Context, k Kind) (*applyPage, error) {
 	if set.Paused[k] || (inv == "" && set.JoinMode(k) == JoinInvite) {
 		return nil, ErrDisabled
 	}
-	page := &applyPage{Kind: strings.ToLower(k.Label()), An: k == Agent, Invite: inv, Fields: set.Fields[k], V: map[string]string{}}
+	page := &ApplyPage{Kind: k, KindLabel: strings.ToLower(k.Label()), An: k == Agent, Invite: inv, Fields: set.Fields[k],
+		V: map[string]string{}}
 	if inv != "" {
 		if i, err := m.InviteByID(c.Context(), inv); err == nil && i.Kind == k {
 			page.V["email"], page.V["name"] = i.Email, i.Name
+			page.EmailFixed, page.Offer, page.InvitedBy = true, i.Offer, i.By
+			page.OfferText = m.OfferText(c.Context(), k, i.Offer)
+			if i.Offer != nil {
+				page.Note = i.Offer.Note
+			}
 		}
 	}
 	return page, nil
@@ -117,12 +148,19 @@ func (m *Manager) handleApplyForm(c *gcontext.Context) error {
 	return m.renderApply(c, http.StatusOK, page)
 }
 
-func (m *Manager) renderApply(c *gcontext.Context, status int, page *applyPage) error {
+func (m *Manager) renderApply(c *gcontext.Context, status int, page *ApplyPage) error {
+	c.Response.Header().Set("Cache-Control", "no-store")
+	if m.renderApplyFn != nil {
+		out, err := m.renderApplyFn(c, page)
+		if err != nil {
+			return err
+		}
+		return c.HTML(status, out)
+	}
 	var b strings.Builder
-	if err := applyTmpl.Execute(&b, page); err != nil {
+	if err := applyTmpl.Execute(&b, applyView{ApplyPage: page, Kind: page.KindLabel}); err != nil {
 		return err
 	}
-	c.Response.Header().Set("Cache-Control", "no-store")
 	return c.HTML(status, b.String())
 }
 
@@ -170,6 +208,12 @@ func (m *Manager) handleApply(c *gcontext.Context) error {
 	for _, f := range page.Fields {
 		if v := page.V["f_"+f.Name]; v != "" {
 			a.Fields[f.Name] = v
+		}
+	}
+	if page.EmailFixed {
+		// Apply uses the invitation's address; show that one
+		if inv, err := m.InviteByID(c.Context(), a.Invite); err == nil {
+			a.Email, page.V["email"] = inv.Email, inv.Email
 		}
 	}
 	if _, err := m.Apply(c.Context(), a); err != nil {

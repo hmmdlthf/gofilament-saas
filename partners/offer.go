@@ -238,3 +238,48 @@ func (m *Manager) OfferText(ctx context.Context, kind Kind, o *Offer) string {
 	}
 	return fmt.Sprintf("You'd buy at %s off our monthly prices and supply your own resellers %s.", pct(r.Monthly), on)
 }
+
+// offerChanges lists what an approval changed from the offer, in words.
+func (m *Manager) offerChanges(ctx context.Context, kind Kind, offer, got *Offer) []string {
+	before, after := m.OfferRates(ctx, kind, offer), m.OfferRates(ctx, kind, got)
+	var out []string
+	tierName := func(id string) string {
+		if t, err := m.Tier(ctx, id); err == nil {
+			return t.Name
+		}
+		return "–"
+	}
+	termsOf := func(o *Offer) string {
+		if o != nil && o.Terms != nil {
+			return "fixed rates"
+		}
+		return "tier terms"
+	}
+	if a, b := termsOf(offer), termsOf(got); a != b {
+		out = append(out, "Terms: "+a+" → "+b)
+	}
+	if before.TierID != after.TierID {
+		out = append(out, "Tier: "+tierName(before.TierID)+" → "+tierName(after.TierID))
+	}
+	if before.Setup != after.Setup {
+		out = append(out, "Setup fee rate: "+pct(before.Setup)+" → "+pct(after.Setup))
+	}
+	monthly := "Monthly rate"
+	if kind != Agent {
+		monthly = "Monthly discount"
+	}
+	if before.Monthly != after.Monthly {
+		out = append(out, monthly+": "+pct(before.Monthly)+" → "+pct(after.Monthly))
+	}
+	mode := func(o *Offer) BillingMode {
+		if o == nil || o.BillingMode == "" {
+			return PlatformBills
+		}
+		return o.BillingMode
+	}
+	if kind == Reseller && mode(offer) != mode(got) {
+		words := map[BillingMode]string{PlatformBills: "we bill your customers", PartnerBills: "you bill your customers"}
+		out = append(out, "Billing: "+words[mode(offer)]+" → "+words[mode(got)])
+	}
+	return out
+}
