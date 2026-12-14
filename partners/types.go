@@ -764,6 +764,10 @@ const (
 	// KindMargin is a platform-bills reseller's margin: list price less its
 	// partner cost (the tier discount).
 	KindMargin CommissionKind = "margin"
+	// KindCollection is what the platform collected for a partner-price
+	// reseller: its customers' payments less the wholesale amount and the
+	// collection fee, the whole setup fee included.
+	KindCollection CommissionKind = "collection"
 )
 
 // Commission is what a partner earns on one paid customer invoice: an
@@ -792,7 +796,11 @@ type Commission struct {
 	SetupRate   int              `json:"setup_rate,omitempty"`
 	SetupAmount int64            `json:"setup_amount,omitempty"`
 	Amount      int64            `json:"amount"`
-	Status      CommissionStatus `json:"status"`
+	// Cost is the wholesale amount kept from a collection's Base, and Fee
+	// the card and gateway fee taken from it.
+	Cost   int64            `json:"cost,omitempty"`
+	Fee    int64            `json:"fee,omitempty"`
+	Status CommissionStatus `json:"status"`
 	Flag        string           `json:"flag,omitempty"`
 	// Test is set when the invoice was paid in test (sandbox) mode; test
 	// commissions don't count toward tiers.
@@ -821,8 +829,11 @@ func (c *Commission) Net() int64 { return c.Amount - c.Reversed() }
 
 // Label is "Commission" or "Margin".
 func (c *Commission) Label() string {
-	if c.Kind == KindMargin {
+	switch c.Kind {
+	case KindMargin:
 		return "Margin"
+	case KindCollection:
+		return "Collected for you"
 	}
 	return "Commission"
 }

@@ -268,3 +268,24 @@ func (m *Manager) checkFloors(ctx context.Context, l *PriceList) {
 			payment.FormatMoney(last.Amount, price.Currency), payment.FormatMoney(floor, price.Currency))})
 	}
 }
+
+// OwedToPartners is what the platform holds for partners, per currency:
+// every partner's earnings on hold and owed (payable may be negative after
+// a clawback, and is netted).
+func (m *Manager) OwedToPartners(ctx context.Context) (map[string]int64, error) {
+	out := map[string]int64{}
+	list, _, err := m.Partners(ctx, PartnerQuery{PerPage: 100000})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range list {
+		bals, err := m.Balances(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bals {
+			out[b.Currency] += b.Pending + b.Payable
+		}
+	}
+	return out, nil
+}

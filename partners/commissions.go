@@ -20,6 +20,9 @@ import (
 // both liabilities; commissions are an expense; payouts leave cash.
 const (
 	AccountCommissionExpense = "partners:commission_expense"
+	// AccountCollections is what partner-price resellers' customers paid
+	// that is the resellers' (it comes off the platform's revenue).
+	AccountCollections = "partners:collections"
 	AccountPayoutCash        = "partners:payout_cash"
 )
 
@@ -242,7 +245,11 @@ func (m *Manager) onInvoicePaid(ctx context.Context, inv *invoice.Invoice) (*Com
 		planID = s.PlanID
 	}
 	if p.Kind == Reseller {
-		c, err := m.marginOn(ctx, p, a, cust, inv, issued, planID)
+		on := m.marginOn
+		if a.Mode == PartnerPrice {
+			on = m.collectionOn
+		}
+		c, err := on(ctx, p, a, cust, inv, issued, planID)
 		if err != nil || c == nil {
 			return nil, err
 		}
@@ -346,6 +353,9 @@ func (m *Manager) account(ctx context.Context, code, name string, t ledger.Accou
 // after any change, or from RepairLedger.
 func (m *Manager) syncLedger(ctx context.Context, c *Commission) error {
 	expense, err := m.account(ctx, AccountCommissionExpense, "Partner commissions and margins", ledger.Expense)
+	if c.Kind == KindCollection {
+		expense, err = m.account(ctx, AccountCollections, "Collected for partners", ledger.Expense)
+	}
 	if err != nil {
 		return err
 	}
@@ -517,6 +527,17 @@ func (m *Manager) reverse(ctx context.Context, id, ref string, amount func(c *Co
 	return c, nil
 }
 
+// backOn is what giving back part/whole of the invoice takes from c: its
+// share of it, or for a collection all of it before tax (the reseller bears
+// refunds and credits, so the platform keeps its wholesale amount while it
+// can), up to what c is worth.
+func (c *Commission) backOn(part, whole int64) int64 {
+	if c.Kind == KindCollection {
+		return share(c.Base+c.SetupBase, part, whole)
+	}
+	return share(c.Amount, part, whole)
+}
+
 // ReverseInvoice takes back part/whole of every commission on an invoice
 // (a credit note for part of whole). ref makes it idempotent.
 func (m *Manager) ReverseInvoice(ctx context.Context, invoiceID, ref string, part, whole int64, reason string) ([]*Commission, error) {
@@ -526,7 +547,7 @@ func (m *Manager) ReverseInvoice(ctx context.Context, invoiceID, ref string, par
 	}
 	var out []*Commission
 	for _, c := range list {
-		r, err := m.reverse(ctx, c.ID, ref, func(c *Commission) int64 { return share(c.Amount, part, whole) }, reason)
+		r, err := m.reverse(ctx, c.ID, ref, func(c *Commission) int64 { return c.backOn(part, whole) }, reason)
 		if err != nil {
 			return out, err
 		}
@@ -558,6 +579,9 @@ func (m *Manager) reverseCredit(ctx context.Context, inv, note *invoice.Invoice)
 	var out []*Commission
 	for _, c := range list {
 		r, err := m.reverse(ctx, c.ID, ref, func(c *Commission) int64 {
+			if c.Kind == KindCollection {
+				return c.backOn(note.Total, inv.Total)
+			}
 			return share(c.SetupAmount, min(noteSetup, invSetup), invSetup) + share(c.Amount-c.SetupAmount, min(noteRest, invRest), invRest)
 		}, reason)
 		if err != nil {
@@ -599,7 +623,7 @@ func (m *Manager) onRefund(ctx context.Context, p *payment.Payment) error {
 					done += r.Amount
 				}
 			}
-			return share(c.Amount, p.Refunded, inv.Total) - done
+			return c.backOn(p.Refunded, inv.Total) - done
 		}, "refund of "+payment.FormatMoney(p.Refunded, p.Currency))
 		if err != nil {
 			return err
