@@ -788,19 +788,98 @@ type InviteRow struct {
 	KindLabel string `json:"kind_label"`
 	Link      string `json:"link"`
 	State     string `json:"state"`
+	OfferText string `json:"offer_text"`
+	Note      string `json:"note"`
+	Expires   string `json:"expires"`
+	Sent      string `json:"sent"`
 }
+
+// offerFields are the offer's form fields (invitation and approval). With
+// asOffered, blank fields mean "as the invitation offered".
+func offerFields(m *partners.Manager, asOffered bool) []forms.Component {
+	terms := map[string]string{"tier": "Tier terms (move with the tier)", "fixed": "Fixed rates"}
+	blank := ""
+	if asOffered {
+		terms[""] = "As offered"
+		blank = " Blank: as offered."
+	}
+	termsSel := forms.Select("terms").Label("Terms").Options(terms)
+	if !asOffered {
+		termsSel = termsSel.Default("tier")
+	}
+	return []forms.Component{
+		termsSel,
+		help(forms.Select("tier_id").Label("Tier"), "Blank: the kind's lowest tier."+blank).OptionsUsing(tierOptions(m, "")),
+		forms.TextInput("setup_rate_pct").Label("Setup fee rate (%)").HelperText("Fixed rates only."+blank),
+		forms.TextInput("monthly_rate_pct").Label("Monthly rate (%)").HelperText("Fixed rates only."+blank),
+		help(forms.Select("billing_mode").Label("Billing (resellers)").Options(billingModes), "Blank: we bill the customer."+blank),
+		help(forms.Select("program_id").Label("Commission program (agents)"), "Blank: the default program."+blank).
+			OptionsUsing(programOptions(m)),
+	}
+}
+
+// offerFrom reads the offer fields. base is what blank fields keep (the
+// invitation's offer when approving), nil for none.
+func offerFrom(data map[string]any, base *partners.Offer) (*partners.Offer, error) {
+	o := partners.Offer{}
+	if base != nil {
+		o = *base
+	}
+	if v := str(data["tier_id"]); v != "" {
+		o.TierID = v
+	}
+	if v := str(data["billing_mode"]); v != "" {
+		o.BillingMode = partners.BillingMode(v)
+	}
+	if v := str(data["program_id"]); v != "" {
+		o.ProgramID = v
+	}
+	if v, ok := data["note"]; ok {
+		o.Note = str(v)
+	}
+	switch str(data["terms"]) {
+	case "tier":
+		o.Terms = nil
+	case "fixed":
+		t := &partners.Terms{}
+		if o.Terms != nil {
+			*t = *o.Terms
+		}
+		if v := str(data["setup_rate_pct"]); v != "" || o.Terms == nil {
+			r, err := bp(v)
+			if err != nil {
+				return nil, pFieldErr("setup_rate_pct", err)
+			}
+			t.SetupRate = r
+		}
+		if v := str(data["monthly_rate_pct"]); v != "" || o.Terms == nil {
+			r, err := bp(v)
+			if err != nil {
+				return nil, pFieldErr("monthly_rate_pct", err)
+			}
+			t.MonthlyRate = r
+		}
+		o.Terms = t
+	}
+	return &o, nil
+}
+
+var inviteStateColors = map[string]string{"Sent": "info", "Applied": "warning", "Approved": "success", "Rejected": "danger",
+	"Expired": "gray", "Canceled": "gray"}
 
 func invitesResource(m *partners.Manager) *filament.BaseResource[*InviteRow] {
 	row := func(ctx context.Context, i *partners.Invite) *InviteRow {
-		r := &InviteRow{Invite: i, KindLabel: i.Kind.Label(), Link: m.InviteLink(i), State: "Open"}
-		switch {
-		case !i.UsedAt.IsZero():
-			r.State = "Used"
-		case time.Now().After(i.ExpiresAt):
-			r.State = "Expired"
+		r := &InviteRow{Invite: i, KindLabel: i.Kind.Label(), Link: m.InviteLink(i), State: m.InviteState(ctx, i).Label(),
+			OfferText: m.OfferText(ctx, i.Kind, i.Offer), Expires: day(i.ExpiresAt), Sent: day(i.CreatedAt)}
+		if i.Offer != nil {
+			r.Note = i.Offer.Note
+		}
+		if !i.ResentAt.IsZero() {
+			r.Sent = day(i.ResentAt) + fmt.Sprintf(" (sent %d times)", i.Sends)
 		}
 		return r
 	}
+	open := func(i *InviteRow) bool { return i.State == "Sent" || i.State == "Expired" }
 	res := filament.NewResource[*InviteRow]("partner-invites").
 		ModelName("Invitation").PluralModelName("Invitations").
 		NavigationGroup(PartnersGroup).NavigationIcon("heroicon-envelope").NavigationSort(3).
@@ -812,26 +891,54 @@ func invitesResource(m *partners.Manager) *filament.BaseResource[*InviteRow] {
 		return t.Columns(
 			tables.TextColumn[*InviteRow]("email").Label("Email").Weight("bold").Searchable(),
 			tables.TextColumn[*InviteRow]("kind_label").Label("Kind"),
-			tables.TextColumn[*InviteRow]("link").Label("Link").Copyable(),
-			tables.BadgeColumn[*InviteRow]("state").Label("State").Colors(map[string]string{"Open": "info", "Used": "success", "Expired": "gray"}),
-		).Actions(tables.ViewAction[*InviteRow]())
+			tables.TextColumn[*InviteRow]("offer_text").Label("Offer"),
+			tables.TextColumn[*InviteRow]("by").Label("Sent by"),
+			tables.TextColumn[*InviteRow]("sent").Label("Sent"),
+			tables.BadgeColumn[*InviteRow]("state").Label("State").Colors(inviteStateColors),
+		).Actions(tables.ViewAction[*InviteRow](),
+			tables.Action[*InviteRow]("resend").Label("Resend").Icon("heroicon-paper-airplane").Visible(open).
+				Handle(func(ctx context.Context, i *InviteRow, _ map[string]any) error {
+					_, _, err := m.ResendInvite(ctx, i.ID, actor(ctx))
+					return pErr(err)
+				}).SuccessMessage("Sent again: the link works for another two weeks"),
+			tables.Action[*InviteRow]("cancel").Label("Cancel").Icon("heroicon-x-mark").Color("danger").RequiresConfirmation().
+				Visible(open).
+				Handle(func(ctx context.Context, i *InviteRow, _ map[string]any) error {
+					_, err := m.CancelInvite(ctx, i.ID, actor(ctx))
+					return pErr(err)
+				}).SuccessMessage("Canceled: the link no longer works"))
 	})
 	res.Form(func(f *forms.Form) *forms.Form {
 		return f.Schema(forms.Section("Invite a partner").Columns(2).Schema(
 			forms.Select("kind").Label("Kind").Required().Options(kindOptions(m)),
 			forms.TextInput("email").Label("Email").Email().Required(),
 			forms.TextInput("name").Label("Company"),
-		).Description("The invitation link is sent through your mail listener (partners.invited) and shown here."))
+		).Description("The invitation is emailed with the offer below and a link to apply."),
+			forms.Section("Offer").Columns(2).Description("Shown in the invitation and on the application page. You confirm or change it when you approve.").
+				Schema(offerFields(m, false)...),
+			forms.Section("Personal note").Schema(forms.Textarea("note").Label("Note (in the email and on the page)")))
 	})
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
 		return i.Schema(infolists.Section("Invitation").Columns(2).Schema(
 			infolists.TextEntry("email").Label("Email"), infolists.TextEntry("kind_label").Label("Kind"),
 			infolists.TextEntry("link").Label("Link").Copyable(), infolists.TextEntry("state").Label("State"),
-			infolists.TextEntry("by").Label("Sent by"), infolists.TextEntry("partner_id").Label("Partner"),
-		))
+			infolists.TextEntry("by").Label("Sent by"), infolists.TextEntry("sent").Label("Sent"),
+			infolists.TextEntry("expires").Label("Expires"), infolists.TextEntry("partner_id").Label("Partner"),
+		), infolists.Section("Offer").Schema(infolists.TextEntry("offer_text").Label(""), infolists.TextEntry("note").Label("Note")))
 	})
 	res.OnCreate(func(ctx *filament.Context, data map[string]any) error {
-		_, _, err := m.Invite(ctx.GoContext(), partners.Kind(str(data["kind"])), str(data["email"]), str(data["name"]), actor(ctx.GoContext()))
+		kind := partners.Kind(str(data["kind"]))
+		offer, err := offerFrom(data, nil)
+		if err != nil {
+			return err
+		}
+		if kind == partners.Agent {
+			offer.BillingMode = ""
+		} else {
+			offer.ProgramID = ""
+		}
+		_, _, err = m.InviteWith(ctx.GoContext(), partners.InviteRequest{Kind: kind, Email: str(data["email"]), Name: str(data["name"]),
+			By: actor(ctx.GoContext()), Offer: offer})
 		if err != nil {
 			return pFieldErr("email", err)
 		}

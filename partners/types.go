@@ -397,9 +397,17 @@ type Invite struct {
 	UsedAt    time.Time `json:"used_at,omitzero"`
 	PartnerID string    `json:"partner_id,omitempty"`
 	// ParentID is the distributor inviting a reseller of its own.
-	ParentID  string    `json:"parent_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	Version   int       `json:"version"`
+	ParentID string `json:"parent_id,omitempty"`
+	// Offer is what the invitation offers (nil: the defaults).
+	Offer *Offer `json:"offer,omitempty"`
+	// Sends counts the emails sent (1 + resends).
+	Sends      int       `json:"sends,omitempty"`
+	ResentAt   time.Time `json:"resent_at,omitzero"`
+	ResentBy   string    `json:"resent_by,omitempty"`
+	CanceledAt time.Time `json:"canceled_at,omitzero"`
+	CanceledBy string    `json:"canceled_by,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	Version    int       `json:"version"`
 }
 
 // Agreement is one version of an agreement template.

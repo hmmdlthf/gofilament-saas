@@ -379,7 +379,7 @@ func (m *Manager) Apply(ctx context.Context, a Application) (*Partner, error) {
 	var inv *Invite
 	if a.Invite != "" {
 		inv, err = get[Invite](ctx, m.store, kindInvite, a.Invite)
-		if err != nil || !inv.UsedAt.IsZero() || now.After(inv.ExpiresAt) || inv.Kind != a.Kind {
+		if err != nil || !inv.UsedAt.IsZero() || !inv.CanceledAt.IsZero() || now.After(inv.ExpiresAt) || inv.Kind != a.Kind {
 			return nil, fmt.Errorf("%w: the invitation is not valid any more", ErrInvalid)
 		}
 	} else if mode := set.JoinMode(a.Kind); mode == JoinInvite {
@@ -422,25 +422,10 @@ func (m *Manager) Apply(ctx context.Context, a Application) (*Partner, error) {
 	return p, nil
 }
 
-// Invite creates an invitation to apply and fires EventInvited with its
-// link, for the app to email.
+// Invite creates an invitation to apply, with no offer (the defaults),
+// and fires EventInvited with its link, for the app to email.
 func (m *Manager) Invite(ctx context.Context, kind Kind, email, name, by string) (*Invite, string, error) {
-	if !m.Enabled(kind) {
-		return nil, "", fmt.Errorf("%w: %s partners", ErrDisabled, kind)
-	}
-	email = strings.ToLower(strings.TrimSpace(email))
-	if _, err := mail.ParseAddress(email); err != nil {
-		return nil, "", fmt.Errorf("%w: a valid email is required", ErrInvalid)
-	}
-	now := m.now()
-	i := &Invite{ID: newID("inv"), Kind: kind, Email: email, Name: strings.TrimSpace(name), By: by,
-		ExpiresAt: now.Add(m.inviteTTL), CreatedAt: now}
-	if err := m.create(ctx, i); err != nil {
-		return nil, "", err
-	}
-	link := m.InviteLink(i)
-	m.dispatch(EventInvited, Event{Invite: i, Link: link})
-	return i, link, nil
+	return m.InviteWith(ctx, InviteRequest{Kind: kind, Email: email, Name: name, By: by})
 }
 
 // InviteLink is the application form link of an invitation.
