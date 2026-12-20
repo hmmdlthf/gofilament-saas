@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
@@ -23,21 +24,48 @@ import (
 // flood the demo with customers between resets.
 const maxTrySignups = 50
 
-// tryCounter counts the sign-ups of one App. Attempts count, failed or
-// not, so tenant names (try-<n>) are never reused.
+// maxTrySignupsPerIP caps one client address's sign-ups per App, so one
+// visitor can't use up the 50 for everyone else.
+const maxTrySignupsPerIP = 5
+
+// tryCounter counts the sign-ups of one App, in all and per client
+// address. Attempts that get a slot count, failed or not, so tenant names
+// (try-<n>) are never reused; refused ones count nowhere.
 type tryCounter struct {
-	mu sync.Mutex
-	n  int
+	mu   sync.Mutex
+	n    int
+	byIP map[string]int
 }
 
-// next takes the next sign-up number, or 0 when the cap is reached.
-func (t *tryCounter) next() int {
+// Why next refuses a sign-up.
+const (
+	tryFull        = iota + 1 // the App's 50 are used
+	tryAddressFull            // this address's 5 are used
+)
+
+// next takes the next sign-up number for a client address, or 0 and why
+// when a cap is reached.
+func (t *tryCounter) next(ip string) (int, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.n >= maxTrySignups {
-		return 0
+		return 0, tryFull
 	}
+	if t.byIP[ip] >= maxTrySignupsPerIP {
+		return 0, tryAddressFull
+	}
+	if t.byIP == nil {
+		t.byIP = map[string]int{}
+	}
+	t.byIP[ip]++
 	t.n++
+	return t.n, 0
+}
+
+// taken is how many sign-up slots are used.
+func (t *tryCounter) taken() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.n
 }
 
@@ -126,12 +154,27 @@ func (a *App) signup(c *gcontext.Context) error {
 		d.Message = "Pick one of the plans: Starter, Team or Business."
 		return render(c, http.StatusUnprocessableEntity, resultTmpl, d)
 	}
-	n := a.tries.next()
-	if n == 0 {
+	// the price first: a plan that can't be had uses no slot and makes
+	// no customer
+	price, err := a.monthlyPrice(c.Context(), planKey)
+	if errors.Is(err, errNoPrice) {
+		d.Message = "The " + planName(planKey) + " plan can't be signed up for right now. Pick another plan."
+		return render(c, http.StatusUnprocessableEntity, resultTmpl, d)
+	} else if err != nil {
+		log.Printf("demo: sign-up failed: %v", err)
+		d.Message = "The sign-up could not be completed. Try again in a moment."
+		return render(c, http.StatusInternalServerError, resultTmpl, d)
+	}
+	n, why := a.tries.next(clientIP(c.Request))
+	switch why {
+	case tryFull:
 		d.Message = "The demo is full for this hour; it resets at " + a.resetLine() + "."
 		return render(c, http.StatusTooManyRequests, resultTmpl, d)
+	case tryAddressFull:
+		d.Message = fmt.Sprintf("Your address has made %d sign-ups this hour, the most the demo allows. It resets at %s.", maxTrySignupsPerIP, a.resetLine())
+		return render(c, http.StatusTooManyRequests, resultTmpl, d)
 	}
-	credited, err := a.trySignup(c.Context(), c.Request, n, company, planKey)
+	credited, err := a.trySignup(c.Context(), c.Request, n, company, price)
 	if err != nil {
 		log.Printf("demo: sign-up failed: %v", err)
 		d.Message = "The sign-up could not be completed. Try again in a moment."
@@ -147,7 +190,7 @@ func (a *App) signup(c *gcontext.Context) error {
 
 // trySignup does the work of one sign-up and returns the credited
 // partner's first name ("" when nobody was credited).
-func (a *App) trySignup(ctx context.Context, r *http.Request, n int, company, planKey string) (string, error) {
+func (a *App) trySignup(ctx context.Context, r *http.Request, n int, company string, price *saas.Price) (string, error) {
 	tenant := a.names.customer(fmt.Sprintf("try-%d", n))
 	cust, err := a.Billing.EnsureCustomer(ctx, saas.Customer{TenantID: tenant, Name: company,
 		Email: "owner@" + tenant + ".test", Country: "US", Currency: "USD"})
@@ -163,10 +206,6 @@ func (a *App) trySignup(ctx context.Context, r *http.Request, n int, company, pl
 			}
 		}
 	} // no cookie, or a stale or disabled code: signs up without credit
-	price, err := a.monthlyPrice(ctx, planKey)
-	if err != nil {
-		return "", err
-	}
 	if _, err := a.Billing.Subscribe(ctx, cust.ID, saas.SubscribeRequest{PriceID: price.ID, TrialDays: noTrial}); err != nil {
 		return "", err
 	}
@@ -186,13 +225,18 @@ func (a *App) trySignup(ctx context.Context, r *http.Request, n int, company, pl
 	return credited, nil
 }
 
+// errNoPrice: the plan has no monthly USD price that can be chosen.
+var errNoPrice = errors.New("no price to sign up with")
+
+// monthlyPrice is a plan's monthly USD price that new subscribers can
+// have: the plan and the price not archived.
 func (a *App) monthlyPrice(ctx context.Context, planKey string) (*saas.Price, error) {
 	plans, err := a.Billing.Plans(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range plans {
-		if p.Key != planKey {
+		if p.Key != planKey || p.Archived {
 			continue
 		}
 		prices, err := a.Billing.Prices(ctx, p.ID)
@@ -200,12 +244,22 @@ func (a *App) monthlyPrice(ctx context.Context, planKey string) (*saas.Price, er
 			return nil, err
 		}
 		for _, pr := range prices {
-			if pr.Interval == saas.Monthly {
+			if pr.Interval == saas.Monthly && pr.Currency == "USD" && !pr.Archived {
 				return pr, nil
 			}
 		}
 	}
-	return nil, fmt.Errorf("no monthly price for plan %q", planKey)
+	return nil, fmt.Errorf("%w: plan %q", errNoPrice, planKey)
+}
+
+// planName is a sign-up plan's name.
+func planName(key string) string {
+	for _, p := range signupPlans {
+		if p.Key == key {
+			return p.Name
+		}
+	}
+	return key
 }
 
 // safeReturn is where the onboarding stand-in may send the visitor back:

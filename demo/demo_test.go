@@ -966,3 +966,51 @@ func TestPublicURL(t *testing.T) {
 		t.Fatalf("publicURL = %q, want the DEMO_BASE_URL value", got)
 	}
 }
+
+// An archived monthly price doesn't break "Try a sign-up": the plan reads
+// as not available, no slot is used and no customer is made.
+func TestTrySignupWithAnArchivedPrice(t *testing.T) {
+	app := mustBuild(t)
+	id := priceID(t, app, "starter", saas.Monthly)
+	must(t, app, seatByKey("platform"), "POST", "/platform/api/resources/prices/"+id+"/actions/archive", nil)
+	customers, _ := seedCounts(t, app)
+	rec := formPost(app, "/demo/signup", url.Values{"company": {"Late Co"}, "plan": {"starter"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "The Starter plan can&#39;t be signed up for right now. Pick another plan.") {
+		t.Fatalf("signup = %d %s", rec.Code, rec.Body.String())
+	}
+	if after, _ := seedCounts(t, app); after != customers {
+		t.Fatalf("customers %d -> %d", customers, after)
+	}
+	if n := app.tries.taken(); n != 0 {
+		t.Fatalf("%d sign-up slots used", n)
+	}
+	// another plan still signs up, as try-1
+	if rec := formPost(app, "/demo/signup", url.Values{"company": {"Team Co"}, "plan": {"team"}}); rec.Code != 200 {
+		t.Fatalf("team signup = %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := app.Billing.CustomerByTenant(context.Background(), "try-1"); err != nil {
+		t.Fatalf("try-1: %v", err)
+	}
+}
+
+// One address may sign up 5 companies per App; others still can, and the
+// refused ones use none of the 50.
+func TestTrySignupCapPerAddress(t *testing.T) {
+	app := mustBuild(t)
+	const ip = "203.0.113.7:5000"
+	for i := range maxTrySignupsPerIP {
+		if rec := formPostFrom(app, ip, "/demo/signup", url.Values{"company": {"Co " + strconv.Itoa(i)}, "plan": {"starter"}}); rec.Code != 200 {
+			t.Fatalf("signup %d = %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	rec := formPostFrom(app, ip, "/demo/signup", url.Values{"company": {"Sixth Co"}, "plan": {"starter"}})
+	if rec.Code != 429 || !strings.Contains(rec.Body.String(), "Your address has made 5 sign-ups this hour, the most the demo allows. It resets at 10:00 UTC.") {
+		t.Fatalf("6th = %d %s", rec.Code, rec.Body.String())
+	}
+	if n := app.tries.taken(); n != maxTrySignupsPerIP {
+		t.Fatalf("slots used = %d", n)
+	}
+	if rec := formPostFrom(app, "203.0.113.8:5000", "/demo/signup", url.Values{"company": {"Other Co"}, "plan": {"starter"}}); rec.Code != 200 {
+		t.Fatalf("another address = %d %s", rec.Code, rec.Body.String())
+	}
+}
