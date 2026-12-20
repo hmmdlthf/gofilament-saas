@@ -1,0 +1,134 @@
+name: Demo
+
+# Builds the live demo (demo/: the Cloudly sandbox, with the Flutter admin app
+# compiled into one Go binary) and deploys it to goplesk as
+# https://saas-demo.gofilament.elridhma.com when a release is published, or by
+# hand. The first deploy also creates the app.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-deploy
+  cancel-in-progress: false
+
+env:
+  # The golaravel and gofilament modules come from github.com/hmmdlthf (see
+  # go.mod's replace directives). They are public today; GOLARAVEL_READ_TOKEN
+  # is for the day they are not.
+  GOPRIVATE: github.com/hmmdlthf/*
+  # Repository variables override these (Settings -> Secrets and variables).
+  DEMO_DOMAIN: ${{ vars.DEMO_DOMAIN || 'saas-demo.gofilament.elridhma.com' }}
+  DEMO_APP: ${{ vars.DEMO_APP || 'gofilament-saas-demo' }}
+  # No default: 8095/8096 and 8098/8099 are taken by other apps on the server.
+  DEMO_PORT: ${{ vars.DEMO_PORT }}
+  GOPLESK_URL: ${{ secrets.GOPLESK_URL || vars.GOPLESK_URL || 'https://server1.goplesk.caaqit.com' }}
+
+jobs:
+  build:
+    name: Build demo
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check DEMO_PORT
+        run: |
+          if [ -z "$DEMO_PORT" ]; then
+            echo "::error::set DEMO_PORT to a free port pair, not 8095/8096 or 8098/8099"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: Access to the module repositories, if they are private
+        env:
+          GOLARAVEL_READ_TOKEN: ${{ secrets.GOLARAVEL_READ_TOKEN }}
+        run: |
+          if [ -n "$GOLARAVEL_READ_TOKEN" ]; then
+            git config --global url."https://x-access-token:${GOLARAVEL_READ_TOKEN}@github.com/hmmdlthf/".insteadOf "https://github.com/hmmdlthf/"
+          fi
+      - name: Fetch the admin app package
+        run: demo/client/fetch-admin.sh
+      - name: Build the Flutter admin for the web
+        working-directory: demo/client
+        run: |
+          flutter pub get
+          flutter build web --release
+      - name: Embed it and build the server
+        run: |
+          find demo/flutterweb -mindepth 1 ! -name README.md -delete
+          cp -r demo/client/build/web/. demo/flutterweb/
+          go test -count=1 ./demo
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o cloudly ./demo
+          ls -lh cloudly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloudly
+          path: cloudly
+          retention-days: 7
+
+  deploy:
+    name: Deploy to goplesk
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: demo
+      url: https://${{ vars.DEMO_DOMAIN || 'saas-demo.gofilament.elridhma.com' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloudly
+      - name: Upload the release to goplesk and deploy it
+        shell: bash
+        env:
+          GOPLESK_CLUSTER_KEY: ${{ secrets.GOPLESK_CLUSTER_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEMO_PORT" ]; then
+            echo "::error::set DEMO_PORT to a free port pair, not 8095/8096 or 8098/8099"
+            exit 1
+          fi
+          if [ -z "$GOPLESK_CLUSTER_KEY" ]; then
+            echo "::error::Add the GOPLESK_CLUSTER_KEY secret (see demo/README.md)."
+            exit 1
+          fi
+          api="${GOPLESK_URL%/}/api/v1"
+          auth="Authorization: Bearer $GOPLESK_CLUSTER_KEY"
+          sum=$(sha256sum cloudly | cut -d' ' -f1)
+          post() { curl --silent --show-error --max-time 900 -o resp.txt -w '%{http_code}' -H "$auth" "$@"; }
+          ok() { case "$1" in 200|201|202) return 0 ;; *) return 1 ;; esac; }
+
+          echo "Uploading cloudly to $GOPLESK_URL ($(du -h cloudly | cut -f1), sha256 $sum)"
+          code=$(post -H "X-Goplesk-Sha256: $sum" --data-binary @cloudly "$api/artifacts")
+          if ! ok "$code"; then echo "::error::artifact upload: HTTP $code: $(cat resp.txt)"; exit 1; fi
+
+          # The full settings go with every deploy, so the first run creates
+          # the app and a changed DEMO_PORT etc. takes effect on the next one.
+          # Blue/green uses DEMO_PORT and DEMO_PORT+1: keep both free.
+          echo "Deploying $DEMO_APP for $DEMO_DOMAIN on ports $DEMO_PORT/$((DEMO_PORT + 1))"
+          body=$(jq -nc --arg n "$DEMO_APP" --arg d "$DEMO_DOMAIN" --argjson p "$DEMO_PORT" --arg r "$sum" \
+            '{name: $n, domain: $d, port: $p, memory_mb: 200, gomemlimit: "170MiB", health_path: "/healthz", release: $r}')
+          code=$(post -H "Content-Type: application/json" -d "$body" "$api/apps/deploy")
+          if [ "$code" = 502 ]; then echo "::error::the new version failed its health check; the previous one is still serving: $(cat resp.txt)"; exit 1; fi
+          if ! ok "$code"; then echo "::error::goplesk answered HTTP $code: $(cat resp.txt)"; exit 1; fi
+          echo "goplesk: HTTP $code $(cat resp.txt)"
+      - name: Check the live demo
+        run: |
+          # The first deploy waits for goplesk to get the TLS certificate,
+          # which needs the domain's DNS to point at the server.
+          for i in $(seq 1 18); do
+            if curl -fsS -o /dev/null "https://$DEMO_DOMAIN/healthz"; then
+              echo "Live: https://$DEMO_DOMAIN/"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::https://$DEMO_DOMAIN/healthz did not answer within 3 minutes (is the DNS record in place?)"
+          exit 1

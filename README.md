@@ -92,4 +92,4 @@ This covers phases 1 and 2 of [the SaaS billing & partners plan](https://github.
 - phase 6, automated partner payouts;
 - phase 7, white-label.
 
-The last phase adds a demo app and Flutter screens.
+The last phase adds a demo app and Flutter screens. The demo, Cloudly, is live at <https://saas-demo.gofilament.elridhma.com> (see [demo/README.md](demo/README.md)).
