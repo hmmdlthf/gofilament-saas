@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -346,5 +347,101 @@ func TestSeedShape(t *testing.T) {
 	}
 	if c2, i2 := seedCounts(t, again); c1 != c2 || i1 != i2 {
 		t.Errorf("counts differ: %d/%d customers, %d/%d invoices", c1, c2, i1, i2)
+	}
+}
+
+func mustLive(t *testing.T) *Live {
+	t.Helper()
+	l, err := NewLive(func(now time.Time) (*App, error) { return Build(now, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func liveGet(l *Live, path, token string) int {
+	req := httptest.NewRequest("GET", path, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.RemoteAddr = "198.51.100.4:5000"
+	rec := httptest.NewRecorder()
+	l.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestResetRestoresTheSeed(t *testing.T) {
+	l := mustLive(t)
+	ctx := context.Background()
+	b := l.app.Load().Billing
+	starter := ""
+	plans, _ := b.Plans(ctx)
+	sub, err := b.LiveSubscription(ctx, "northwind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	starter = sub.PlanID
+	// The API path to cancel is awkward; cancel on the live App's manager.
+	if _, err := b.Cancel(ctx, sub.ID, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := b.LiveSubscription(ctx, "northwind"); err == nil && s != nil && s.PlanID == starter {
+		t.Fatalf("still live after cancel: %+v (%d plans)", s, len(plans))
+	}
+	if err := l.Reset(seedNow); err != nil {
+		t.Fatal(err)
+	}
+	nb := l.app.Load().Billing
+	if nb == b {
+		t.Fatal("Reset kept the old App")
+	}
+	s, err := nb.LiveSubscription(ctx, "northwind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := nb.Plan(ctx, s.PlanID)
+	if err != nil || p.Key != "starter" {
+		t.Fatalf("northwind plan = %+v %v", p, err)
+	}
+}
+
+func TestTokenSurvivesReset(t *testing.T) {
+	l := mustLive(t)
+	if err := l.Reset(seedNow); err != nil {
+		t.Fatal(err)
+	}
+	if code := liveGet(l, "/app/api/schema", "demo-owner"); code != 200 {
+		t.Fatalf("schema after reset = %d", code)
+	}
+}
+
+func TestResetDuringRequest(t *testing.T) {
+	l := mustLive(t)
+	var wg sync.WaitGroup
+	codes := make([]int, 20)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = liveGet(l, "/agent/api/schema", "demo-agent")
+		}()
+	}
+	if err := l.Reset(seedNow); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	for i, c := range codes {
+		if c != 200 {
+			t.Errorf("request %d = %d", i, c)
+		}
+	}
+}
+
+func TestNextReset(t *testing.T) {
+	got := nextReset(time.Date(2026, 12, 20, 9, 15, 3, 0, time.UTC))
+	if want := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("nextReset = %v", got)
+	}
+	got = nextReset(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("on the hour: %v", got)
 	}
 }
