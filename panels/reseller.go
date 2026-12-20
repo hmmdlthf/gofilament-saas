@@ -444,6 +444,9 @@ type PartnerLinkRow struct {
 	Since   string `json:"since"`
 	Message string `json:"message"`
 	State   string `json:"state"`
+	// HasPartner: the customer has a current partner (an attribution),
+	// who hears of a change of partner.
+	HasPartner bool `json:"-"`
 }
 
 // CustomerPartner adds "Your partner" to the tenants' own panel: the

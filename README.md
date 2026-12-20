@@ -76,8 +76,8 @@ The module path is `github.com/golaravel/gofilament-saas`, served from this repo
 require github.com/golaravel/gofilament-saas v0.11.0
 
 replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.11.0
-replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.68.0
-replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.33.0
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.90.0
+replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.43.0
 ```
 
 ## Status
@@ -92,4 +92,4 @@ This covers phases 1 and 2 of [the SaaS billing & partners plan](https://github.
 - phase 6, automated partner payouts;
 - phase 7, white-label.
 
-The last phase adds a demo app and Flutter screens.
+The last phase adds a demo app and Flutter screens. The demo, Cloudly, is live at <https://saas-demo.gofilament.elridhma.com> (see [demo/README.md](demo/README.md)).

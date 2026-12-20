@@ -1,5 +1,7 @@
 # Partner programs (`partners`, `panels`)
 
+See it working in the [live demo](../demo/README.md).
+
 Partner programs on top of the billing core: **distributors**, **resellers** and **agents** (referral partners). It covers:
 
 - **the lifecycle every partner goes through:** applications, review, onboarding, agreements and tiers;

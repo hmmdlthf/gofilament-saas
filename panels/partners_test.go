@@ -792,3 +792,234 @@ func TestBrandLogoUpload(t *testing.T) {
 		t.Fatalf("address: %+v", b)
 	}
 }
+
+// widgetsJSON is a panel's dashboard widgets as a tenant sees them.
+func (a *partnerApp) widgetsJSON(t *testing.T, panel, tenant string) []map[string]any {
+	t.Helper()
+	req := httptest.NewRequest("GET", "http://example.com/"+panel+"/api/widgets", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant-ID", tenant)
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	var out struct {
+		Widgets []map[string]any `json:"widgets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("widgets: %v %s", err, rec.Body.String())
+	}
+	return out.Widgets
+}
+
+// progressItems are the items of a panel's "Next tier" widget.
+func (a *partnerApp) progressItems(t *testing.T, panel, tenant string) []map[string]any {
+	t.Helper()
+	for _, w := range a.widgetsJSON(t, panel, tenant) {
+		if w["type"] == "progress" && w["heading"] == "Next tier" {
+			items, _ := w["items"].([]any)
+			out := make([]map[string]any, 0, len(items))
+			for _, it := range items {
+				out = append(out, it.(map[string]any))
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+// "Next tier" shows money in major units with the currency, as its
+// subtitle does, not the minor units (cents) the criteria are kept in.
+func TestNextTierShowsMoneyInMajorUnits(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	for _, tier := range []*partners.Tier{
+		{Kind: partners.Agent, Key: "bronze", Name: "Bronze", Rank: 1, CommissionRate: 1000},
+		{Kind: partners.Agent, Key: "gold", Name: "Gold", Rank: 2, CommissionRate: 2500, Criteria: []partners.Criterion{
+			{Metric: partners.Revenue12M, Min: 100000, Currency: "USD"}, {Metric: partners.ActiveCustomers, Min: 5}}},
+	} {
+		if _, err := a.m.SaveTier(ctx, tier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.m.UpdateSettings(ctx, func(s *partners.Settings) error {
+		s.Join = map[partners.Kind]partners.JoinMode{partners.Agent: partners.JoinOpen}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := a.m.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Agency", Email: "me@agency.test", Country: "US"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = a.m.Approve(ctx, p.ID, partners.ApproveRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	items := a.progressItems(t, "partner", p.TenantID)
+	if len(items) != 2 {
+		t.Fatalf("progress items %+v", items)
+	}
+	if rev := items[0]; rev["max"] != 1000.0 || rev["unit"] != "USD" || rev["subtitle"] != "USD 0.00 of USD 1,000.00" {
+		t.Errorf("revenue line %+v", rev)
+	}
+	if n := items[1]; n["max"] != 5.0 || n["unit"] != nil {
+		t.Errorf("customers line %+v", n)
+	}
+}
+
+// actionModal finds a row action in a panel's schema and returns its
+// confirmation text.
+func (a *partnerApp) actionModal(t *testing.T, panel, action string) string {
+	t.Helper()
+	req := httptest.NewRequest("GET", "http://example.com/"+panel+"/api/schema", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	var schema any
+	if err := json.Unmarshal(rec.Body.Bytes(), &schema); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	var find func(v any) (string, bool)
+	find = func(v any) (string, bool) {
+		switch x := v.(type) {
+		case map[string]any:
+			if x["name"] == action {
+				if d, ok := x["modal_description"].(string); ok {
+					return d, true
+				}
+			}
+			for _, e := range x {
+				if d, ok := find(e); ok {
+					return d, true
+				}
+			}
+		case []any:
+			for _, e := range x {
+				if d, ok := find(e); ok {
+					return d, true
+				}
+			}
+		}
+		return "", false
+	}
+	d, ok := find(schema)
+	if !ok {
+		t.Fatalf("no %s action on %s", action, panel)
+	}
+	return d
+}
+
+// The accept dialog can't show the agreement (its text is static), so it
+// says where the text is rather than "open it", which it doesn't do.
+func TestAgreementAcceptDialogSaysWhereTheTextIs(t *testing.T) {
+	a := newPartnerApp(t)
+	if d := a.actionModal(t, "partner", "accept"); strings.Contains(d, "Open it to read it first") || !strings.Contains(d, "(View)") {
+		t.Fatalf("accept dialog: %q", d)
+	}
+}
+
+// The transfer dialog is the same for a direct customer, who has no
+// current partner to tell.
+func TestTransferAcceptDialogFitsADirectCustomer(t *testing.T) {
+	a := newPartnerApp(t)
+	if d := a.actionModal(t, "app", "accept_transfer"); strings.Contains(d, "current partner") || !strings.Contains(d, "next renewal") {
+		t.Fatalf("accept transfer dialog: %q", d)
+	}
+}
+
+// A distributor's dashboard has the partner stats and its progress to the
+// next tier, as an agent's and a reseller's have; not just getting
+// started, which is empty once it is active.
+func TestDistributorDashboard(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	for _, tier := range []*partners.Tier{
+		{Kind: partners.Distributor, Key: "distributor", Name: "Distributor", Rank: 1, Discount: 3000},
+		{Kind: partners.Distributor, Key: "premier", Name: "Premier", Rank: 2, Discount: 3500,
+			Criteria: []partners.Criterion{{Metric: partners.MonthsInProgram, Min: 24}}},
+	} {
+		if _, err := m.SaveTier(ctx, tier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "distributor", "key": "partner", "title": "Distribution terms",
+		"body": "{{partner.name}} distributes."})
+	inv, _, _ := m.Invite(ctx, partners.Distributor, "ops@dist.test", "Dist", "staff")
+	d, err := m.Apply(ctx, partners.Application{Kind: partners.Distributor, Name: "Dist", Email: "ops@dist.test", Invite: inv.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ok(t, "central", "", "POST", "partner-applications/"+d.ID+"/actions/approve", nil)
+	d, _ = m.Partner(ctx, d.ID)
+	d = a.activate(t, "dist", d, "billing")
+	ids := map[string]bool{}
+	for _, w := range a.widgetsJSON(t, "dist", d.TenantID) {
+		if id, _ := w["id"].(string); id != "" {
+			ids[id] = true
+		}
+	}
+	if !ids["partner-stats"] {
+		t.Errorf("no partner stats on the distributor's dashboard: %v", ids)
+	}
+	if items := a.progressItems(t, "dist", d.TenantID); len(items) != 1 || items[0]["max"] != 24.0 {
+		t.Errorf("distributor's next tier %+v", items)
+	}
+}
+
+// "Finish at the gateway" brings the partner back to its payout account
+// screen in its own panel, not to the app's base URL.
+func TestPayoutOnboardingReturnsToThePanel(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m, pay := a.m, a.b.Payments()
+	if _, err := m.UpdateSettings(ctx, func(s *partners.Settings) error {
+		s.Join = map[partners.Kind]partners.JoinMode{partners.Agent: partners.JoinOpen}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := m.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Agency", Email: "me@agency.test", Country: "US"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = m.Approve(ctx, p.ID, partners.ApproveRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	acct, err := pay.CreatePayoutAccount(payment.ForPlatform(ctx), "test", payment.PayoutAccountRequest{
+		Recipient: payment.Recipient{OwnerType: "partner", OwnerID: p.ID, Name: p.Name, Email: p.Email, Country: "US", Currency: "USD"},
+		Data:      map[string]string{payment.TestScenarioKey: payment.TestScenarioOnboarding}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.SetPayoutAccount(ctx, p.ID, acct.ID, p.Email); err != nil {
+		t.Fatal(err)
+	}
+	if _, list := a.call(t, "partner", p.TenantID, "GET", "partner-payout-account", nil); !strings.Contains(list, `"onboard_link"`) {
+		t.Fatalf("account: %s", list)
+	}
+	got, err := m.PayoutAccountOf(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the address is the web panel's real page: it opens
+	back := got.Data["return_url"]
+	if !strings.HasPrefix(back, "/partner/") || !strings.HasSuffix(back, "partner-payout-account") {
+		t.Fatalf("return URL %q", back)
+	}
+	req := httptest.NewRequest("GET", "http://example.com"+back, nil)
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant-ID", p.TenantID)
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET %s = %d", back, rec.Code)
+	}
+}
+
+// A customer with a current partner is told that partner hears of the
+// change; the Accept it gets is accept_transfer_partner.
+func TestTransferAcceptDialogTellsACustomerWithAPartner(t *testing.T) {
+	a := newPartnerApp(t)
+	if d := a.actionModal(t, "app", "accept_transfer_partner"); d != "You move to this partner at your next renewal. Your current partner is told." {
+		t.Fatalf("accept transfer dialog: %q", d)
+	}
+}

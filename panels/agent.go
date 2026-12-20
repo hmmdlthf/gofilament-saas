@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -222,7 +223,7 @@ func commonScreens(m *partners.Manager, o AgentOptions, group string) *common {
 			return nil
 		}
 		var out []widgets.ProgressItem
-		for _, l := range pr.Lines {
+		for i, l := range pr.Lines {
 			pct := 100.0
 			if l.Target > 0 {
 				pct = min(100, float64(l.Current)*100/float64(l.Target))
@@ -231,12 +232,25 @@ func commonScreens(m *partners.Manager, o AgentOptions, group string) *common {
 			if l.Met {
 				color = "emerald"
 			}
-			out = append(out, widgets.ProgressItem{Label: pr.Next.Name + ": " + l.Label, Current: float64(l.Current), Max: float64(l.Target),
-				Percentage: pct, Color: color, Subtitle: l.Text})
+			it := widgets.ProgressItem{Label: pr.Next.Name + ": " + l.Label, Current: float64(l.Current), Max: float64(l.Target),
+				Percentage: pct, Color: color, Subtitle: l.Text}
+			// money criteria are kept in minor units: show them in major
+			// units with the currency, as the subtitle does
+			if i < len(pr.Next.Criteria) {
+				if c := pr.Next.Criteria[i]; c.Metric == partners.Revenue12M || c.Metric == partners.RevenueQuarter {
+					it.Current, it.Max, it.Unit = majorUnits(l.Current, c.Currency), majorUnits(l.Target, c.Currency), strings.ToUpper(c.Currency)
+				}
+			}
+			out = append(out, it)
 		}
 		return out
 	})
 	return r
+}
+
+// majorUnits is an amount in minor units as a number of major units.
+func majorUnits(amount int64, currency string) float64 {
+	return float64(amount) / math.Pow10(payment.Exponent(currency))
 }
 
 func readOnly[T any](res *filament.BaseResource[T]) *filament.BaseResource[T] {
@@ -430,7 +444,7 @@ func myAgreements(m *partners.Manager, o AgentOptions, group string) *filament.B
 			tables.Action[*MyAgreementRow]("accept").Label("Accept").Icon("heroicon-check").Color("success").
 				Visible(func(a *MyAgreementRow) bool { return a.pending || a.State == "To accept" }).
 				RequiresConfirmation().ModalHeading("Accept the agreement").
-				ModalDescription("Open it to read it first. Accepting records your name, the time and your IP address.").
+				ModalDescription("Accept only once you have read it: its text is on its page (View). Accepting records your name, the time and your IP address.").
 				Handle(func(ctx context.Context, a *MyAgreementRow, _ map[string]any) error {
 					fc := filament.FromContext(ctx)
 					if fc == nil {

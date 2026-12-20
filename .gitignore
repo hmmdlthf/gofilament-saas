@@ -4,3 +4,9 @@
 .claude/
 go.work
 go.work.sum
+
+# demo
+demo/client/build/
+demo/.gofilament/
+demo/flutterweb/*
+!demo/flutterweb/README.md

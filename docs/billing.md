@@ -1,5 +1,7 @@
 # SaaS billing (`saas`, `panels`)
 
+See it working in the [live demo](../demo/README.md).
+
 The billing core of a SaaS built on GoFilament. It covers:
 
 - plans and prices that set each tenant's features;
