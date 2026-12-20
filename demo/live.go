@@ -124,4 +124,7 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	if uploadsRoot != "" {
+		_ = os.RemoveAll(uploadsRoot) // the temporary upload folder
+	}
 }

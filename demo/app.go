@@ -99,6 +99,12 @@ func publicURL() string {
 func Build(now time.Time, flutter fs.FS) (*App, error) {
 	ctx := context.Background()
 	baseURL := publicURL()
+	// brand uploads go to the process's temporary folder, emptied here:
+	// nothing uploaded outlives the hour
+	if err := setupUploads(); err != nil {
+		return nil, err
+	}
+	resetUploads()
 
 	clk := newClock(now)
 	clk.set(now)
@@ -125,7 +131,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	names := newTenantNamer()
 	pm, err := partners.New(partners.Options{Store: partners.NewMemoryStore(),
 		Config:  partners.Config{Agents: true, Resellers: true, Distributors: true},
-		LinkKey: []byte("demo-partner-links"), Billing: billing, Ledger: ledger.New(ledger.Options{Now: clk.Now}), Events: ev, BaseURL: baseURL, Now: clk.Now,
+		LinkKey: []byte("demo-partner-links"), BrandDisk: brandDisk, Billing: billing, Ledger: ledger.New(ledger.Options{Now: clk.Now}), Events: ev, BaseURL: baseURL, Now: clk.Now,
 		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return partnerTenant(p), nil },
 		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
 			return names.customer(c.Name), nil
@@ -182,6 +188,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	pay.Routes(eng.Router)
 	billing.Routes(eng.Router)
 	pm.Routes(eng.Router)
+	serveUploads(eng.Router)
 	eng.GET("/healthz", func(c *gcontext.Context) error { return c.String(http.StatusOK, "ok") })
 	a := &App{Billing: billing, Partners: pm, Payments: pay, clock: clk, names: names}
 	a.routes(eng.Router)
