@@ -6,6 +6,8 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -72,14 +74,14 @@ var signupPlans = []struct{ Key, Name string }{{"starter", "Starter"}, {"team", 
 type seatLink struct{ Name, Path, Blurb string }
 
 type pageData struct {
-	Brand, Password string
-	Seats           []seatLink
-	Plans           []struct{ Key, Name string }
-	Token           string
-	Max             int
-	Message         string // result page text
-	Partner, Return string // onboarding page
-	Full            bool
+	Brand, Password          string
+	Seats                    []seatLink
+	Plans                    []struct{ Key, Name string }
+	Token                    string
+	Max                      int
+	Message                  string // result page text
+	Partner, Account, Return string // onboarding page
+	Full                     bool
 }
 
 func (a *App) data(c *gcontext.Context) pageData {
@@ -209,17 +211,53 @@ func (a *App) monthlyPrice(ctx context.Context, planKey string) (*saas.Price, er
 // safeReturn is where the onboarding stand-in may send the visitor back:
 // a path on this host ("/x"), never a scheme or "//host".
 func safeReturn(u string) string {
-	if !strings.HasPrefix(u, "/") || strings.HasPrefix(u, "//") || strings.ContainsAny(u, "\\\r\n") {
+	if !strings.HasPrefix(u, "/") || strings.HasPrefix(u, "//") || strings.Contains(u, "\\") {
+		return "/"
+	}
+	for i := 0; i < len(u); i++ { // browsers drop tabs and newlines inside URLs
+		if u[i] < 0x20 || u[i] == 0x7f {
+			return "/"
+		}
+	}
+	if p, err := url.Parse(u); err != nil || p.Scheme != "" || p.Host != "" {
 		return "/"
 	}
 	return u
 }
 
+// onboardingReturn is the payment manager's route a gateway sends a
+// recipient back to; the test driver's "onboarding link" is that route.
+var onboardingReturn = regexp.MustCompile(`^/payments/payout-accounts/([^/]+)/return$`)
+
+// interceptOnboarding sends a visit to a payout account's return route (the
+// test driver's stand-in for the gateway's hosted onboarding) to
+// /demo/onboard first. "Complete setup" goes on to the same route marked
+// ?via=demo, which the payment manager's own handler then serves: it syncs
+// the account and sends the visitor on.
+func interceptOnboarding(c *gcontext.Context) error {
+	if c.Request.Method == http.MethodGet && c.Request.URL.Query().Get("via") != "demo" {
+		if m := onboardingReturn.FindStringSubmatch(c.Request.URL.Path); m != nil {
+			back := c.Request.URL.Path + "?via=demo"
+			c.Abort()
+			return c.Redirect(http.StatusSeeOther, "/demo/onboard?"+url.Values{"account": {m[1]}, "return": {back}}.Encode())
+		}
+	}
+	return c.Next()
+}
+
+// onboardingAccount finds the payout account of a partner, or by its ID.
+func (a *App) onboardingAccount(ctx context.Context, partnerID, accountID string) (*payment.PayoutAccount, error) {
+	if accountID != "" {
+		return a.Payments.PayoutAccount(payment.ForPlatform(ctx), accountID)
+	}
+	return a.Partners.PayoutAccountOf(ctx, partnerID)
+}
+
 func (a *App) onboardPage(c *gcontext.Context) error {
 	q := c.Request.URL.Query()
 	d := a.data(c)
-	d.Partner, d.Return = q.Get("partner"), safeReturn(q.Get("return"))
-	if _, err := a.Partners.PayoutAccountOf(c.Context(), d.Partner); err != nil {
+	d.Partner, d.Account, d.Return = q.Get("partner"), q.Get("account"), safeReturn(q.Get("return"))
+	if _, err := a.onboardingAccount(c.Context(), d.Partner, d.Account); err != nil {
 		d.Message = "There is no payout account to set up here."
 		return render(c, http.StatusNotFound, resultTmpl, d)
 	}
@@ -231,8 +269,23 @@ func (a *App) onboardPage(c *gcontext.Context) error {
 // counts as finished), reads the account's status again, and sends the
 // visitor back.
 func (a *App) onboard(c *gcontext.Context) error {
-	id, back := c.FormValue("partner"), safeReturn(c.FormValue("return"))
+	id, account, back := c.FormValue("partner"), c.FormValue("account"), safeReturn(c.FormValue("return"))
 	ctx := c.Context()
+	if account != "" {
+		// From the panel's link: the account is opened and read again here;
+		// the marked return route then sends the visitor on.
+		if _, err := a.onboardingAccount(ctx, "", account); err != nil {
+			d := a.data(c)
+			d.Message = "There is no payout account to set up here."
+			return render(c, http.StatusNotFound, resultTmpl, d)
+		}
+		pctx := payment.ForPlatform(ctx)
+		if _, err := a.Payments.PayoutOnboardingLink(pctx, account, ""); err != nil {
+			log.Printf("demo: onboarding %s failed: %v", account, err)
+			return c.String(http.StatusBadGateway, "The onboarding could not be completed. Try again in a moment.")
+		}
+		return c.Redirect(http.StatusSeeOther, back)
+	}
 	if _, err := a.Partners.PayoutAccountOf(ctx, id); err != nil {
 		d := a.data(c)
 		d.Message = "There is no payout account to set up here."
@@ -301,6 +354,7 @@ var onboardTmpl = template.Must(template.New("onboard").Parse(pageHead + `
 <form method="post" action="/demo/onboard">
 <input type="hidden" name="_token" value="{{.Token}}">
 <input type="hidden" name="partner" value="{{.Partner}}">
+<input type="hidden" name="account" value="{{.Account}}">
 <input type="hidden" name="return" value="{{.Return}}">
 <button type="submit">Complete setup</button>
 </form>` + pageFoot))

@@ -163,7 +163,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	panels.Distributor(distributor, pm)
 
 	eng := golaravel.New()
-	eng.Router.Use(pm.TrackReferrals)
+	eng.Router.Use(pm.TrackReferrals, interceptOnboarding)
 	pay.Routes(eng.Router)
 	billing.Routes(eng.Router)
 	pm.Routes(eng.Router)

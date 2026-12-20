@@ -666,7 +666,7 @@ func TestOnboardVerifiesTheAccount(t *testing.T) {
 func TestOnboardOnlyFollowsLocalReturns(t *testing.T) {
 	app := mustBuild(t)
 	rae := partnerByEmail(t, app, "rae@stackshop.test")
-	for _, ret := range []string{"https://evil.test/", "//evil.test/", "/\\evil.test", "javascript:alert(1)", "", "reseller"} {
+	for _, ret := range []string{"https://evil.test/", "//evil.test/", "/\\evil.test", "/\t/evil.test", "/\n/evil.test", "/\x7f/evil.test", "javascript:alert(1)", "", "reseller"} {
 		rec := formPost(app, "/demo/onboard", url.Values{"partner": {rae.ID}, "return": {ret}})
 		if rec.Code != 303 || rec.Header().Get("Location") != "/" {
 			t.Errorf("return %q -> %d %q", ret, rec.Code, rec.Header().Get("Location"))
@@ -702,5 +702,45 @@ func TestStatusEndpoint(t *testing.T) {
 	var got map[string]int
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got["reset_every_minutes"] != 60 || got["next_reset_minutes"] < 0 || got["next_reset_minutes"] > 60 {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPanelOnboardingGoesThroughTheStandIn(t *testing.T) {
+	app := mustBuild(t)
+	ctx := context.Background()
+	rae := partnerByEmail(t, app, "rae@stackshop.test")
+	// the link the reseller panel shows ("Finish at the gateway")
+	link, err := app.Partners.PayoutOnboardingLink(ctx, rae.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := serve(app, httptest.NewRequest("GET", u.RequestURI(), nil))
+	loc := rec.Header().Get("Location")
+	if rec.Code != 303 || !strings.HasPrefix(loc, "/demo/onboard?") {
+		t.Fatalf("return route = %d %q (link %s)", rec.Code, loc, link)
+	}
+	page := serve(app, httptest.NewRequest("GET", loc, nil))
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "Complete setup") {
+		t.Fatalf("onboard page = %d %s", page.Code, page.Body.String())
+	}
+	lu, _ := url.Parse(loc)
+	q := lu.Query()
+	post := formPost(app, "/demo/onboard", url.Values{"account": {q.Get("account")}, "return": {q.Get("return")}})
+	next := post.Header().Get("Location")
+	if post.Code != 303 || !strings.Contains(next, "via=demo") {
+		t.Fatalf("complete = %d %q", post.Code, next)
+	}
+	// the marked return route is the real one: it syncs and goes on
+	done := serve(app, httptest.NewRequest("GET", next, nil))
+	if done.Code != 303 {
+		t.Fatalf("marked return = %d %s", done.Code, done.Body.String())
+	}
+	acct, err := app.Partners.PayoutAccountOf(ctx, rae.ID)
+	if err != nil || acct.Status == payment.AccountOnboarding {
+		t.Fatalf("after: %+v %v", acct, err)
 	}
 }
