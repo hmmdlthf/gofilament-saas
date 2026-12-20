@@ -1014,3 +1014,12 @@ func TestPayoutOnboardingReturnsToThePanel(t *testing.T) {
 		t.Fatalf("GET %s = %d", back, rec.Code)
 	}
 }
+
+// A customer with a current partner is told that partner hears of the
+// change; the Accept it gets is accept_transfer_partner.
+func TestTransferAcceptDialogTellsACustomerWithAPartner(t *testing.T) {
+	a := newPartnerApp(t)
+	if d := a.actionModal(t, "app", "accept_transfer_partner"); d != "You move to this partner at your next renewal. Your current partner is told." {
+		t.Fatalf("accept transfer dialog: %q", d)
+	}
+}

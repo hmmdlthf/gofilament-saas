@@ -376,10 +376,11 @@ func requestAccessAction(m *partners.Manager, o AgentOptions) *tables.TableActio
 func partnerLinkExtras(ctx *filament.Context, m *partners.Manager, tenant string, out []*PartnerLinkRow) []*PartnerLinkRow {
 	c := ctx.GoContext()
 	if ts, _, err := m.Transfers(c, partners.TransferQuery{TenantID: tenant, Open: true}); err == nil {
+		_, aerr := m.AttributionFor(c, tenant)
 		for _, t := range ts {
 			row := transferRow(c, m, t, "")
 			r := &PartnerLinkRow{ID: t.ID, Kind: "transfer", Partner: row.To, Type: "Change of partner", Since: day(t.CreatedAt),
-				Message: t.Note, State: row.State}
+				Message: t.Note, State: row.State, HasPartner: aerr == nil}
 			if t.Status == partners.TransferScheduled {
 				r.Message = strings.TrimSpace("Moves on " + row.Effective + ". " + t.Note)
 			}
@@ -413,21 +414,31 @@ func customerTransferActions(m *partners.Manager, o CustomerOptions) []*tables.T
 		}
 		return o.TenantOf(fc), nil
 	}
+	acceptTransfer := func(ctx context.Context, r *PartnerLinkRow, _ map[string]any) error {
+		t, err := tenantOf(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = m.AcceptTransfer(ctx, r.ID, t, actor(ctx))
+		return pErr(err)
+	}
+	requested := func(r *PartnerLinkRow) bool {
+		return r.Kind == "transfer" && r.State == transferStates[partners.TransferRequested]
+	}
+	// Two Accepts, as a confirmation's text is one per panel: a customer
+	// with a current partner is told that partner hears of it; a direct
+	// customer isn't.
 	return []*tables.TableAction[*PartnerLinkRow]{
 		tables.Action[*PartnerLinkRow]("accept_transfer").Label("Accept").Icon("heroicon-check").Color("success").
-			Visible(func(r *PartnerLinkRow) bool {
-				return r.Kind == "transfer" && r.State == transferStates[partners.TransferRequested]
-			}).
+			Visible(func(r *PartnerLinkRow) bool { return requested(r) && !r.HasPartner }).
 			RequiresConfirmation().ModalHeading("Change partner").
 			ModalDescription("You move to this partner at your next renewal.").
-			Handle(func(ctx context.Context, r *PartnerLinkRow, _ map[string]any) error {
-				t, err := tenantOf(ctx)
-				if err != nil {
-					return err
-				}
-				_, err = m.AcceptTransfer(ctx, r.ID, t, actor(ctx))
-				return pErr(err)
-			}).SuccessMessage("Accepted"),
+			Handle(acceptTransfer).SuccessMessage("Accepted"),
+		tables.Action[*PartnerLinkRow]("accept_transfer_partner").Label("Accept").Icon("heroicon-check").Color("success").
+			Visible(func(r *PartnerLinkRow) bool { return requested(r) && r.HasPartner }).
+			RequiresConfirmation().ModalHeading("Change partner").
+			ModalDescription("You move to this partner at your next renewal. Your current partner is told.").
+			Handle(acceptTransfer).SuccessMessage("Accepted"),
 		tables.Action[*PartnerLinkRow]("decline_transfer").Label("Decline").Icon("heroicon-x-mark").Color("danger").
 			Visible(func(r *PartnerLinkRow) bool {
 				return r.Kind == "transfer" && r.State == transferStates[partners.TransferRequested]

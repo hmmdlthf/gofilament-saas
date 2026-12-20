@@ -148,6 +148,10 @@ func TestTransfersAndDelegatedAccessScreens(t *testing.T) {
 	if !strings.Contains(mine, "Change of partner") || !strings.Contains(mine, "Waiting for the customer") {
 		t.Fatalf("customer sees: %s", mine)
 	}
+	// the customer has a partner (Alpha): its Accept says Alpha is told
+	if !strings.Contains(mine, `"accept_transfer_partner"`) || strings.Contains(mine, `"accept_transfer"`) {
+		t.Fatalf("accept actions of a customer with a partner: %s", mine)
+	}
 	trs, _, _ := m.Transfers(ctx, partners.TransferQuery{TenantID: tenant})
 	tr := trs[0]
 	a.ok(t, "reseller", r1.TenantID, "POST", "partner-transfers/"+tr.ID+"/actions/dispute", map[string]any{"reason": "unpaid"})
@@ -155,7 +159,7 @@ func TestTransfersAndDelegatedAccessScreens(t *testing.T) {
 		t.Fatal("the new partner disputed")
 	}
 	a.ok(t, "central", "", "POST", "partner-transfers/"+tr.ID+"/actions/allow", map[string]any{"note": "settled"})
-	a.ok(t, "app", tenant, "POST", "billing-partner/"+tr.ID+"/actions/accept_transfer", nil)
+	a.ok(t, "app", tenant, "POST", "billing-partner/"+tr.ID+"/actions/accept_transfer_partner", nil)
 	// no live subscription: accepting moves the customer at once
 	if att, err := m.AttributionFor(ctx, tenant); err != nil || att.PartnerID != r2.ID {
 		t.Fatalf("after the transfer %+v %v", att, err)

@@ -368,6 +368,12 @@ func flowTransferAccept(t *testing.T, app *App) {
 	ctx := context.Background()
 	rae := partnerByEmail(t, app, "rae@stackshop.test")
 	id := northwindTransfer(t, app)
+	// northwind is a direct customer: its Accept doesn't mention a current
+	// partner
+	if list := must(t, app, seatByKey("owner"), "GET", "/app/api/resources/billing-partner", nil); !strings.Contains(list, `"accept_transfer"`) ||
+		strings.Contains(list, `"accept_transfer_partner"`) {
+		t.Fatalf("northwind's accept actions: %s", list)
+	}
 	must(t, app, seatByKey("owner"), "POST", "/app/api/resources/billing-partner/"+id+"/actions/accept_transfer", nil)
 	tr, err := app.Partners.Transfer(ctx, id)
 	if err != nil || tr.Status != partners.TransferScheduled || tr.ConsentBy == "" {
