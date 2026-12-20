@@ -13,24 +13,31 @@ import (
 	"time"
 )
 
-// resetEvery is how often the demo's data is rebuilt from the seed. The
-// hourly rebuild is the only time-driven process: nothing runs the billing
-// or partner schedules, which would cancel the seeded past-due customers.
+// resetEvery is how often the demo's data is rebuilt from the seed. Besides
+// it, the loop only syncs payout statuses (syncEvery): nothing runs the
+// billing or partner schedules, which would cancel the seeded past-due
+// customers.
 const resetEvery = time.Hour
+
+// syncEvery is how often the loop asks the payment driver for the status
+// of payouts on their way, as a deployment's scheduler would. It only
+// reads the driver's answer; it bills and pays nothing.
+const syncEvery = time.Minute
 
 // nextReset is the next whole hour after now.
 func nextReset(now time.Time) time.Time { return now.Truncate(resetEvery).Add(resetEvery) }
 
 // Live serves the current App and swaps in a fresh one on Reset.
 type Live struct {
-	build func(time.Time) (*App, error)
-	app   atomic.Pointer[App]
-	mu    sync.Mutex // one Reset at a time
+	build     func(time.Time) (*App, error)
+	app       atomic.Pointer[App]
+	mu        sync.Mutex    // one Reset at a time
+	syncEvery time.Duration // payout status syncs; set before loop runs
 }
 
 // NewLive builds the first App.
 func NewLive(build func(time.Time) (*App, error)) (*Live, error) {
-	l := &Live{build: build}
+	l := &Live{build: build, syncEvery: syncEvery}
 	a, err := build(time.Now())
 	if err != nil {
 		return nil, err
@@ -58,18 +65,28 @@ func (l *Live) Reset(now time.Time) error {
 	return nil
 }
 
+// loop resets the data every hour and syncs payout statuses on the
+// current App every syncEvery, until ctx ends.
 func (l *Live) loop(ctx context.Context) {
+	syncs := time.NewTicker(l.syncEvery)
+	defer syncs.Stop()
+	reset := time.NewTimer(time.Until(nextReset(time.Now())))
+	defer reset.Stop()
 	for {
-		wait := time.Until(nextReset(time.Now()))
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
-		}
-		if err := l.Reset(time.Now()); err != nil {
-			log.Printf("demo reset failed, keeping the old data: %v", err)
-		} else {
-			log.Printf("demo reset")
+		case <-syncs.C:
+			if _, err := l.app.Load().Payments.SyncPayouts(ctx, 100); err != nil && ctx.Err() == nil {
+				log.Printf("demo payout sync failed: %v", err)
+			}
+		case <-reset.C:
+			if err := l.Reset(time.Now()); err != nil {
+				log.Printf("demo reset failed, keeping the old data: %v", err)
+			} else {
+				log.Printf("demo reset")
+			}
+			reset.Reset(time.Until(nextReset(time.Now())))
 		}
 	}
 }

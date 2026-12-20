@@ -794,3 +794,49 @@ func TestPanelOnboardingGoesThroughTheStandIn(t *testing.T) {
 		t.Fatalf("after: %+v %v", acct, err)
 	}
 }
+
+// The live loop syncs payout statuses, as a deployment's scheduler would:
+// a sent batch's paying payout reads paid without anyone pressing a button.
+// It stops when its context ends.
+func TestLiveSyncsPayouts(t *testing.T) {
+	l := mustLive(t)
+	l.syncEvery = 10 * time.Millisecond
+	app := l.app.Load()
+	ctx := context.Background()
+	batches, _, _ := app.Partners.PayoutBatches(ctx, 1, 50)
+	if len(batches) != 1 {
+		t.Fatalf("batches %+v", batches)
+	}
+	must(t, app, seatByKey("platform"), "POST", "/platform/api/resources/partner-payout-batches/"+batches[0].ID+"/actions/send", nil)
+	pos, _ := app.Partners.BatchPayouts(ctx, batches[0].ID)
+	paying := ""
+	for _, p := range pos {
+		if p.Amount%100 != 13 {
+			paying = p.ID
+		}
+	}
+	if p, _ := app.Partners.Payout(ctx, paying); p == nil || p.Status == "paid" {
+		t.Fatalf("before the loop: %+v", p)
+	}
+
+	run, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { l.loop(run); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if p, _ := app.Partners.Payout(ctx, paying); p != nil && p.Status == "paid" {
+			break
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatal("the paying payout never read paid")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop did not stop")
+	}
+}
