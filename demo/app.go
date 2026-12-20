@@ -32,6 +32,44 @@ type App struct {
 	Billing  *saas.Billing
 	Partners *partners.Manager
 	Payments *payment.Manager
+
+	clock *clock
+	names *tenantNamer
+}
+
+// clock is the managers' clock. While the seed runs it is set by hand, to
+// replay a few months of history; after that it runs on from the Build's
+// now.
+type clock struct {
+	mu    sync.Mutex
+	base  time.Time // the Build's now
+	start time.Time // wall time when the clock started running
+	fixed time.Time // set while seeding
+}
+
+func newClock(now time.Time) *clock { return &clock{base: now, start: time.Now()} }
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.fixed.IsZero() {
+		return c.fixed
+	}
+	return c.base.Add(time.Since(c.start))
+}
+
+// set holds the clock at t.
+func (c *clock) set(t time.Time) {
+	c.mu.Lock()
+	c.fixed = t
+	c.mu.Unlock()
+}
+
+// run lets the clock go on from the Build's now.
+func (c *clock) run() {
+	c.mu.Lock()
+	c.fixed, c.start = time.Time{}, time.Now()
+	c.mu.Unlock()
 }
 
 // Build wires the billing and partner managers on in-memory stores with
@@ -45,6 +83,8 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 		baseURL = "http://localhost:8080"
 	}
 
+	clk := newClock(now)
+	clk.set(now)
 	ev := events.NewDispatcher()
 	reg := payment.NewRegistry()
 	reg.Register(payment.TestDriver())
@@ -53,20 +93,20 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 		Settings: map[string]string{"signing_secret": "demo"}}); err != nil {
 		return nil, err
 	}
-	inv := invoice.New(invoice.Options{Events: ev})
+	inv := invoice.New(invoice.Options{Events: ev, Now: clk.Now})
 	iss, err := inv.SaveIssuer(ctx, &invoice.Issuer{Party: invoice.Party{Name: "Cloudly Inc."}})
 	if err != nil {
 		return nil, err
 	}
 	billing, err := saas.New(saas.Options{Store: saas.NewMemoryStore(), Payments: pay, Invoices: inv, IssuerID: iss.ID,
-		GatewayID: "test", Events: ev, LinkKey: []byte("demo-billing-links"), BaseURL: baseURL})
+		GatewayID: "test", Events: ev, Now: clk.Now, LinkKey: []byte("demo-billing-links"), BaseURL: baseURL})
 	if err != nil {
 		return nil, err
 	}
 	names := newTenantNamer()
 	pm, err := partners.New(partners.Options{Store: partners.NewMemoryStore(),
 		Config:  partners.Config{Agents: true, Resellers: true, Distributors: true},
-		LinkKey: []byte("demo-partner-links"), Billing: billing, Ledger: ledger.New(ledger.Options{}), Events: ev, BaseURL: baseURL,
+		LinkKey: []byte("demo-partner-links"), Billing: billing, Ledger: ledger.New(ledger.Options{Now: clk.Now}), Events: ev, BaseURL: baseURL, Now: clk.Now,
 		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return partnerTenant(p), nil },
 		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
 			return names.customer(c.Name), nil
@@ -129,10 +169,11 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 		}
 	}
 
-	a := &App{Billing: billing, Partners: pm, Payments: pay, Handler: sandbox(eng)}
+	a := &App{Billing: billing, Partners: pm, Payments: pay, Handler: sandbox(eng), clock: clk, names: names}
 	if err := Seed(ctx, a, now); err != nil {
 		return nil, err
 	}
+	clk.run()
 	return a, nil
 }
 

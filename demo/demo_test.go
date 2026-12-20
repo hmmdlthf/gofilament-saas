@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
-
 	"encoding/json"
-	"github.com/golaravel/gofilament-saas/partners"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/golaravel/gofilament-saas/partners"
+	"github.com/golaravel/gofilament-saas/saas"
+	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/golaravel/golaravel/pkg/payment"
 )
 
 func mustBuild(t *testing.T) *App {
@@ -104,30 +107,22 @@ func TestSeatCannotUseAnotherTenant(t *testing.T) {
 	}
 }
 
+// Seat partners (seeded) get their seat's tenant; any other partner gets
+// "org-" + its ID.
 func TestPartnerSeatTenantsFollowEmail(t *testing.T) {
 	app := mustBuild(t)
 	ctx := context.Background()
-	if _, err := app.Partners.UpdateSettings(ctx, func(s *partners.Settings) error {
-		s.Join = map[partners.Kind]partners.JoinMode{partners.Agent: partners.JoinOpen}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	apply := func(kind partners.Kind, name, email string) *partners.Partner {
-		p, err := app.Partners.Apply(ctx, partners.Application{Kind: kind, Name: name, Email: email, Country: "DE"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err = app.Partners.Approve(ctx, p.ID, partners.ApproveRequest{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	if p := apply(partners.Agent, "Ari Agency", "ari@agents.test"); p.TenantID != "org-p-ari" {
+	if p := partnerByEmail(t, app, "ari@agents.test"); p.TenantID != "org-p-ari" {
 		t.Fatalf("seat partner tenant = %q", p.TenantID)
 	}
-	if p := apply(partners.Agent, "Other Agency", "other@agents.test"); p.TenantID != "org-"+p.ID {
+	p, err := app.Partners.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Other Agency", Email: "other@agents.test", Country: "DE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = app.Partners.Approve(ctx, p.ID, partners.ApproveRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if p.TenantID != "org-"+p.ID {
 		t.Fatalf("other partner tenant = %q (id %s)", p.TenantID, p.ID)
 	}
 }
@@ -144,5 +139,212 @@ func TestCustomerTenantsNeverCollide(t *testing.T) {
 	}
 	if n.customer("Northwind") == "northwind" {
 		t.Fatal("seat tenant handed out")
+	}
+}
+
+// seedNow is the fixed "now" of the seed tests.
+var seedNow = time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+
+func partnerByEmail(t *testing.T, app *App, email string) *partners.Partner {
+	t.Helper()
+	list, _, err := app.Partners.Partners(context.Background(), partners.PartnerQuery{PerPage: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range list {
+		if strings.EqualFold(p.Email, email) {
+			return p
+		}
+	}
+	t.Fatalf("no partner %s", email)
+	return nil
+}
+
+func seatByKey(key string) Seat {
+	for _, s := range Seats {
+		if s.Key == key {
+			return s
+		}
+	}
+	return Seat{}
+}
+
+// seedCounts are the customer and invoice counts of a seeded App.
+func seedCounts(t *testing.T, app *App) (int, int) {
+	t.Helper()
+	ctx := context.Background()
+	_, customers, err := app.Billing.Customers(ctx, saas.CustomerQuery{PerPage: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, invoices, err := app.Billing.Invoices().Invoices(invoice.ForPlatform(ctx), invoice.Query{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return customers, invoices
+}
+
+func TestSeedShape(t *testing.T) {
+	app, err := Build(seedNow, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b, m := app.Billing, app.Partners
+
+	// plans: starter, team and business, each monthly and yearly
+	plans, err := b.Plans(ctx)
+	if err != nil || len(plans) != 3 {
+		t.Fatalf("plans %d %v", len(plans), err)
+	}
+	planID := map[string]string{}
+	for _, p := range plans {
+		planID[p.Key] = p.ID
+		prices, _ := b.Prices(ctx, p.ID)
+		has := map[saas.Interval]bool{}
+		for _, pr := range prices {
+			has[pr.Interval] = true
+		}
+		if !has[saas.Monthly] || !has[saas.Yearly] {
+			t.Errorf("plan %s prices %+v", p.Key, has)
+		}
+	}
+	for _, k := range []string{"starter", "team", "business"} {
+		if planID[k] == "" {
+			t.Errorf("no plan %q", k)
+		}
+	}
+
+	// customers in every state
+	if _, n, _ := b.Customers(ctx, saas.CustomerQuery{PerPage: 1}); n < 30 {
+		t.Errorf("customers %d", n)
+	}
+	subs, _, _ := b.Subscriptions(ctx, saas.SubscriptionQuery{PerPage: 1000})
+	states := map[saas.Status]int{}
+	for _, s := range subs {
+		states[s.Status]++
+	}
+	for _, st := range []saas.Status{saas.Trialing, saas.Active, saas.PastDue, saas.Canceled} {
+		if states[st] == 0 {
+			t.Errorf("no %s subscription: %v", st, states)
+		}
+	}
+
+	ari := partnerByEmail(t, app, "ari@agents.test")
+	rae := partnerByEmail(t, app, "rae@stackshop.test")
+	dan := partnerByEmail(t, app, "dan@widewave.test")
+	for key, p := range map[string]*partners.Partner{"agent": ari, "reseller": rae, "distributor": dan} {
+		if p.TenantID != seatByKey(key).Tenant || p.Status != partners.Active {
+			t.Errorf("%s: tenant %q status %s", key, p.TenantID, p.Status)
+		}
+	}
+
+	if s, err := b.LiveSubscription(ctx, "northwind"); err != nil || s.PlanID != planID["starter"] {
+		t.Errorf("northwind %+v %v", s, err)
+	}
+	if s, err := b.LiveSubscription(ctx, "bluebird"); err != nil || s.BilledTo != rae.ID {
+		t.Errorf("bluebird %+v %v", s, err)
+	}
+
+	// Ari: Silver, pinned; commissions on hold and paid, none test; last month's statement; two codes
+	tier, err := m.Tier(ctx, ari.TierID)
+	if err != nil || tier.Name != "Silver" || ari.Pin == nil || ari.Pin.TierID != ari.TierID {
+		t.Errorf("ari tier %+v pin %+v %v", tier, ari.Pin, err)
+	}
+	comms, _, _ := m.Commissions(ctx, partners.CommissionQuery{PartnerID: ari.ID, PerPage: 1000})
+	byStatus := map[partners.CommissionStatus]int{}
+	for _, c := range comms {
+		if c.Test {
+			t.Errorf("test commission %s", c.ID)
+		}
+		byStatus[c.Status]++
+	}
+	if byStatus[partners.Pending] == 0 || byStatus[partners.Approved] == 0 {
+		t.Errorf("ari commissions %v", byStatus)
+	}
+	if pos, _, _ := m.Payouts(ctx, ari.ID, 1, 10); len(pos) == 0 {
+		t.Error("ari was never paid")
+	}
+	thisMonth := time.Date(seedNow.Year(), seedNow.Month(), 1, 0, 0, 0, 0, time.UTC)
+	st, err := m.Statement(ctx, ari.ID, "USD", thisMonth.AddDate(0, -1, 0), thisMonth)
+	if err != nil || len(st.Lines) == 0 {
+		t.Errorf("ari last month's statement %+v %v", st, err)
+	}
+	if codes, _ := m.Codes(ctx, ari.ID); len(codes) < 2 {
+		t.Errorf("ari codes %d", len(codes))
+	}
+
+	// Rae: 5 customers, 1 pending invitation
+	if _, n, _ := m.ResellerCustomers(ctx, rae.ID, 1, 100); n != 5 {
+		t.Errorf("rae customers %d", n)
+	}
+	invites, _, _ := m.CustomerInvites(ctx, rae.ID, 1, 100)
+	pending := 0
+	for _, i := range invites {
+		if i.Status == partners.InvitePending {
+			pending++
+		}
+	}
+	if pending != 1 {
+		t.Errorf("rae pending invitations %d", pending)
+	}
+
+	// Dan: the sub-reseller and one consolidated statement
+	resellers, _ := m.Resellers(ctx, dan.ID)
+	if len(resellers) != 1 {
+		t.Fatalf("dan resellers %d", len(resellers))
+	}
+	sub := resellers[0]
+	if sts, _, _ := m.Statements(ctx, partners.StatementQuery{BuyerID: dan.ID}); len(sts) != 1 {
+		t.Errorf("dan statements %d", len(sts))
+	}
+
+	// a transfer of northwind to Rae waiting for consent
+	trs, _, _ := m.Transfers(ctx, partners.TransferQuery{TenantID: "northwind", Status: partners.TransferRequested})
+	if len(trs) != 1 || trs[0].ToPartnerID != rae.ID {
+		t.Errorf("northwind transfers %+v", trs)
+	}
+	// Rae's access to bluebird
+	grants, _, _ := m.AccessGrants(ctx, partners.AccessQuery{PartnerID: rae.ID, TenantID: "bluebird", Status: partners.AccessActive})
+	if len(grants) != 1 {
+		t.Errorf("rae grants on bluebird %d", len(grants))
+	}
+
+	// payout accounts on the test driver; Rae's waits for onboarding
+	for _, p := range []*partners.Partner{ari, rae, dan, sub} {
+		acct, err := m.PayoutAccountOf(ctx, p.ID)
+		if err != nil || acct.Driver != "test" {
+			t.Errorf("%s payout account %+v %v", p.Email, acct, err)
+			continue
+		}
+		if want := p.ID == rae.ID; want != (acct.Status == payment.AccountOnboarding) {
+			t.Errorf("%s payout account %s", p.Email, acct.Status)
+		}
+	}
+
+	// one draft batch, with a payout ending in .13
+	batches, _, _ := m.PayoutBatches(ctx, 1, 50)
+	if len(batches) != 1 || batches[0].Status != payment.BatchDraft {
+		t.Fatalf("batches %+v", batches)
+	}
+	pos, _ := m.BatchPayouts(ctx, batches[0].ID)
+	fails := 0
+	for _, p := range pos {
+		if p.Amount%100 == 13 {
+			fails++
+		}
+	}
+	if fails != 1 {
+		t.Errorf("batch payouts %+v", pos)
+	}
+
+	// the same on every reset
+	c1, i1 := seedCounts(t, app)
+	again, err := Build(seedNow, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2, i2 := seedCounts(t, again); c1 != c2 || i1 != i2 {
+		t.Errorf("counts differ: %d/%d customers, %d/%d invoices", c1, c2, i1, i2)
 	}
 }
