@@ -924,3 +924,43 @@ func TestTransferAcceptDialogFitsADirectCustomer(t *testing.T) {
 		t.Fatalf("accept transfer dialog: %q", d)
 	}
 }
+
+// A distributor's dashboard has the partner stats and its progress to the
+// next tier, as an agent's and a reseller's have; not just getting
+// started, which is empty once it is active.
+func TestDistributorDashboard(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m := a.m
+	for _, tier := range []*partners.Tier{
+		{Kind: partners.Distributor, Key: "distributor", Name: "Distributor", Rank: 1, Discount: 3000},
+		{Kind: partners.Distributor, Key: "premier", Name: "Premier", Rank: 2, Discount: 3500,
+			Criteria: []partners.Criterion{{Metric: partners.MonthsInProgram, Min: 24}}},
+	} {
+		if _, err := m.SaveTier(ctx, tier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.ok(t, "central", "", "POST", "partner-agreements", map[string]any{"kind": "distributor", "key": "partner", "title": "Distribution terms",
+		"body": "{{partner.name}} distributes."})
+	inv, _, _ := m.Invite(ctx, partners.Distributor, "ops@dist.test", "Dist", "staff")
+	d, err := m.Apply(ctx, partners.Application{Kind: partners.Distributor, Name: "Dist", Email: "ops@dist.test", Invite: inv.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ok(t, "central", "", "POST", "partner-applications/"+d.ID+"/actions/approve", nil)
+	d, _ = m.Partner(ctx, d.ID)
+	d = a.activate(t, "dist", d, "billing")
+	ids := map[string]bool{}
+	for _, w := range a.widgetsJSON(t, "dist", d.TenantID) {
+		if id, _ := w["id"].(string); id != "" {
+			ids[id] = true
+		}
+	}
+	if !ids["partner-stats"] {
+		t.Errorf("no partner stats on the distributor's dashboard: %v", ids)
+	}
+	if items := a.progressItems(t, "dist", d.TenantID); len(items) != 1 || items[0]["max"] != 24.0 {
+		t.Errorf("distributor's next tier %+v", items)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/golaravel/gofilament/pkg/forms"
 	"github.com/golaravel/gofilament/pkg/infolists"
 	"github.com/golaravel/gofilament/pkg/tables"
+	"github.com/golaravel/gofilament/pkg/widgets"
 	"github.com/golaravel/golaravel/pkg/invoice"
 	"github.com/golaravel/golaravel/pkg/payment"
 )
@@ -514,6 +515,10 @@ type DistributorResources struct {
 	Earnings *filament.BaseResource[*CommissionRow]
 	Payouts  *filament.BaseResource[*PayoutRow]
 	Account  *filament.BaseResource[*PayoutAccountRow]
+	// Stats and Progress: the dashboard's balances, customers and tier,
+	// and its progress to the next tier.
+	Stats    *widgets.StatsOverviewWidget
+	Progress *widgets.ProgressWidget
 }
 
 // Distributor adds a distributor's screens to its org's panel: its program
@@ -534,7 +539,7 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 	}
 	c := commonScreens(m, o, group)
 	r := DistributorResources{Program: c.program, Agreements: c.agreements, Resellers: myResellers(m, o, group),
-		Earnings: c.commissions, Payouts: c.payouts, Account: myPayoutAccount(m, o, group),
+		Earnings: c.commissions, Payouts: c.payouts, Account: myPayoutAccount(m, o, group), Stats: c.stats, Progress: c.progress,
 		PriceLists: priceListsResource(m, group, func(ctx *filament.Context) (string, error) {
 			if d, ok := me(ctx); ok {
 				return d.ID, nil
@@ -561,7 +566,7 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 	p.Resource(r.Brand).Resource(r.Program).Resource(r.Agreements).Resource(r.Resellers).Resource(r.PriceLists).Resource(r.Statements).
 		Resource(r.ResellerStatement).Resource(r.Payment).Resource(r.Earnings).Resource(r.Payouts).Resource(r.Account)
 	gs, gp := gettingStarted(m, o)
-	p.Widgets(gs, gp)
+	p.Widgets(gs, gp, r.Stats, r.Progress)
 	return r
 }
 
