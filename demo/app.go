@@ -29,7 +29,10 @@ import (
 const brand = "Cloudly"
 
 // testGatewaySecret signs the test gateway's notifications; the sign-up
-// flow sends its own "card saved" notification with it.
+// flow sends its own "card saved" notification with it. A real app reads
+// its webhook secret from the environment. A constant is fine here: the
+// gateway is golaravel's test driver, so a forged notification does no
+// more than the test card anyone may use.
 const testGatewaySecret = "demo"
 
 // errNoDNS is what "Verify domain" answers: the demo looks nothing up.
@@ -126,6 +129,11 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 		return nil, err
 	}
 	// Customers come back to their panel after saving a card or paying.
+	// The link keys (here and for partners) are constants where a real app
+	// reads them from the environment. Acceptable in the demo: the seats
+	// are public anyway, a forged link opens only pretend invoices paid
+	// with the test card, and a delegation token still needs a live
+	// access grant.
 	billing, err := saas.New(saas.Options{Store: saas.NewMemoryStore(), Payments: pay, Invoices: inv, IssuerID: iss.ID,
 		GatewayID: "test", Events: ev, Now: clk.Now, LinkKey: []byte("demo-billing-links"), BaseURL: baseURL,
 		ReturnURL: func(*saas.Customer) string { return baseURL + "/app/" }})
@@ -133,6 +141,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 		return nil, err
 	}
 	names := newTenantNamer()
+	// LinkKey: a constant, see the billing link key above.
 	pm, err := partners.New(partners.Options{Store: partners.NewMemoryStore(),
 		Config:  partners.Config{Agents: true, Resellers: true, Distributors: true},
 		LinkKey: []byte("demo-partner-links"), BrandDisk: brandDisk, Billing: billing, Ledger: ledger.New(ledger.Options{Now: clk.Now}), Events: ev, BaseURL: baseURL, Now: clk.Now,
