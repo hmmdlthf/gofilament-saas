@@ -444,7 +444,7 @@ func myAgreements(m *partners.Manager, o AgentOptions, group string) *filament.B
 			tables.Action[*MyAgreementRow]("accept").Label("Accept").Icon("heroicon-check").Color("success").
 				Visible(func(a *MyAgreementRow) bool { return a.pending || a.State == "To accept" }).
 				RequiresConfirmation().ModalHeading("Accept the agreement").
-				ModalDescription("Open it to read it first. Accepting records your name, the time and your IP address.").
+				ModalDescription("Accept only once you have read it: its text is on its page (View). Accepting records your name, the time and your IP address.").
 				Handle(func(ctx context.Context, a *MyAgreementRow, _ map[string]any) error {
 					fc := filament.FromContext(ctx)
 					if fc == nil {

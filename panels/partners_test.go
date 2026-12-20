@@ -864,3 +864,54 @@ func TestNextTierShowsMoneyInMajorUnits(t *testing.T) {
 		t.Errorf("customers line %+v", n)
 	}
 }
+
+// actionModal finds a row action in a panel's schema and returns its
+// confirmation text.
+func (a *partnerApp) actionModal(t *testing.T, panel, action string) string {
+	t.Helper()
+	req := httptest.NewRequest("GET", "http://example.com/"+panel+"/api/schema", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	var schema any
+	if err := json.Unmarshal(rec.Body.Bytes(), &schema); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	var find func(v any) (string, bool)
+	find = func(v any) (string, bool) {
+		switch x := v.(type) {
+		case map[string]any:
+			if x["name"] == action {
+				if d, ok := x["modal_description"].(string); ok {
+					return d, true
+				}
+			}
+			for _, e := range x {
+				if d, ok := find(e); ok {
+					return d, true
+				}
+			}
+		case []any:
+			for _, e := range x {
+				if d, ok := find(e); ok {
+					return d, true
+				}
+			}
+		}
+		return "", false
+	}
+	d, ok := find(schema)
+	if !ok {
+		t.Fatalf("no %s action on %s", action, panel)
+	}
+	return d
+}
+
+// The accept dialog can't show the agreement (its text is static), so it
+// says where the text is rather than "open it", which it doesn't do.
+func TestAgreementAcceptDialogSaysWhereTheTextIs(t *testing.T) {
+	a := newPartnerApp(t)
+	if d := a.actionModal(t, "partner", "accept"); strings.Contains(d, "Open it to read it first") || !strings.Contains(d, "(View)") {
+		t.Fatalf("accept dialog: %q", d)
+	}
+}
