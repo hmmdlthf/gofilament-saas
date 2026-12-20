@@ -58,7 +58,8 @@ func payoutAccountRow(fc *filament.Context, m *partners.Manager, p *partners.Par
 	}
 	r.Details = strings.Join(parts, "\n")
 	if a.Status == payment.AccountOnboarding || a.Status == payment.AccountRestricted {
-		if link, err := m.PayoutOnboardingLink(fc.GoContext(), p.ID, ""); err == nil {
+		// back from the gateway to this screen, in this panel
+		if link, err := m.PayoutOnboardingLink(fc.GoContext(), p.ID, pageAddress(fc, "partner-payout-account")); err == nil {
 			r.OnboardLink = link
 		}
 	}

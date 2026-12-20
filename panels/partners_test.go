@@ -964,3 +964,43 @@ func TestDistributorDashboard(t *testing.T) {
 		t.Errorf("distributor's next tier %+v", items)
 	}
 }
+
+// "Finish at the gateway" brings the partner back to its payout account
+// screen in its own panel, not to the app's base URL.
+func TestPayoutOnboardingReturnsToThePanel(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	m, pay := a.m, a.b.Payments()
+	if _, err := m.UpdateSettings(ctx, func(s *partners.Settings) error {
+		s.Join = map[partners.Kind]partners.JoinMode{partners.Agent: partners.JoinOpen}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := m.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Agency", Email: "me@agency.test", Country: "US"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = m.Approve(ctx, p.ID, partners.ApproveRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	acct, err := pay.CreatePayoutAccount(payment.ForPlatform(ctx), "test", payment.PayoutAccountRequest{
+		Recipient: payment.Recipient{OwnerType: "partner", OwnerID: p.ID, Name: p.Name, Email: p.Email, Country: "US", Currency: "USD"},
+		Data:      map[string]string{payment.TestScenarioKey: payment.TestScenarioOnboarding}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.SetPayoutAccount(ctx, p.ID, acct.ID, p.Email); err != nil {
+		t.Fatal(err)
+	}
+	if _, list := a.call(t, "partner", p.TenantID, "GET", "partner-payout-account", nil); !strings.Contains(list, `"onboard_link"`) {
+		t.Fatalf("account: %s", list)
+	}
+	got, err := m.PayoutAccountOf(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/partner/resources/partner-payout-account"; got.Data["return_url"] != want {
+		t.Fatalf("return URL %q, want %q", got.Data["return_url"], want)
+	}
+}

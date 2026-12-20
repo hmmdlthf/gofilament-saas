@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/golaravel/gofilament-saas/partners"
@@ -794,10 +795,11 @@ func TestPanelOnboardingGoesThroughTheStandIn(t *testing.T) {
 	if post.Code != 303 || !strings.Contains(next, "via=demo") {
 		t.Fatalf("complete = %d %q", post.Code, next)
 	}
-	// the marked return route is the real one: it syncs and goes on
+	// the marked return route is the real one: it syncs and goes back to
+	// Dan's payout account screen
 	done := serve(app, httptest.NewRequest("GET", next, nil))
-	if done.Code != 303 {
-		t.Fatalf("marked return = %d %s", done.Code, done.Body.String())
+	if done.Code != 303 || done.Header().Get("Location") != "/distributor/resources/partner-payout-account" {
+		t.Fatalf("marked return = %d %q", done.Code, done.Header().Get("Location"))
 	}
 	acct, err := app.Partners.PayoutAccountOf(ctx, dan.ID)
 	if err != nil || acct.Status == payment.AccountOnboarding {
@@ -929,5 +931,20 @@ func TestPartnerSeatsSeeANextTier(t *testing.T) {
 		if got, err := app.Partners.Tier(ctx, p.TierID); err != nil || got.Name != tier {
 			t.Errorf("%s's tier %+v %v, want %s", key, got, err, tier)
 		}
+	}
+}
+
+// With the Flutter build, the onboarding return is the Flutter client's
+// page address for Dan's payout account screen.
+func TestFlutterOnboardingReturnsToTheScreen(t *testing.T) {
+	app, err := Build(time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body></body></html>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dan := partnerByEmail(t, app, "dan@widewave.test")
+	must(t, app, seatByKey("distributor"), "GET", "/distributor/api/resources/partner-payout-account", nil)
+	acct, err := app.Partners.PayoutAccountOf(context.Background(), dan.ID)
+	if err != nil || acct.Data["return_url"] != "/distributor/#/resources/partner-payout-account" {
+		t.Fatalf("return URL %q %v", acct.Data["return_url"], err)
 	}
 }

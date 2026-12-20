@@ -75,6 +75,16 @@ func resourceLink(ctx *filament.Context, path string) string {
 	return strings.TrimRight(ctx.Panel().GetPath(), "/") + "/resources/" + path
 }
 
+// pageAddress is a screen of the panel as a page address, for a browser
+// sent there from outside (a gateway's return): the Flutter client routes
+// by the "#/" fragment, the web engine by the path.
+func pageAddress(ctx *filament.Context, path string) string {
+	if ctx.Panel().IsFlutter() {
+		return strings.TrimRight(ctx.Panel().GetPath(), "/") + "/#/resources/" + path
+	}
+	return resourceLink(ctx, path)
+}
+
 func joinDays(d []int) string {
 	parts := make([]string, len(d))
 	for i, n := range d {
