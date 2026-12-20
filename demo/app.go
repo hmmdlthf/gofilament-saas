@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"io/fs"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/golaravel/gofilament-saas/panels"
+	"github.com/golaravel/gofilament-saas/partners"
+	"github.com/golaravel/gofilament-saas/saas"
+	"github.com/golaravel/gofilament/pkg/filament"
+	gcontext "github.com/golaravel/golaravel/pkg/context"
+	"github.com/golaravel/golaravel/pkg/events"
+	"github.com/golaravel/golaravel/pkg/golaravel"
+	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/golaravel/golaravel/pkg/ledger"
+	"github.com/golaravel/golaravel/pkg/payment"
+)
+
+const brand = "Cloudly"
+
+// App is one generation of the demo: its managers and the handler over
+// them. The hourly reset builds a new one.
+type App struct {
+	Handler  http.Handler
+	Billing  *saas.Billing
+	Partners *partners.Manager
+	Payments *payment.Manager
+}
+
+// Build wires the billing and partner managers on in-memory stores with
+// golaravel's test payment driver, registers the five panels, seeds the
+// data and returns the app behind the sandbox. flutter is the embedded
+// Flutter build, or nil.
+func Build(now time.Time, flutter fs.FS) (*App, error) {
+	ctx := context.Background()
+	baseURL := os.Getenv("DEMO_BASE_URL")
+	if baseURL == "" {
+		baseURL = "http://localhost:8080"
+	}
+
+	ev := events.NewDispatcher()
+	reg := payment.NewRegistry()
+	reg.Register(payment.TestDriver())
+	pay := payment.NewManager(payment.Options{Registry: reg, BaseURL: baseURL, Events: ev})
+	if err := pay.SaveGateway(ctx, &payment.GatewayConfig{ID: "test", Driver: "test", Name: "Test cards", Enabled: true,
+		Settings: map[string]string{"signing_secret": "demo"}}); err != nil {
+		return nil, err
+	}
+	inv := invoice.New(invoice.Options{Events: ev})
+	iss, err := inv.SaveIssuer(ctx, &invoice.Issuer{Party: invoice.Party{Name: "Cloudly Inc."}})
+	if err != nil {
+		return nil, err
+	}
+	billing, err := saas.New(saas.Options{Store: saas.NewMemoryStore(), Payments: pay, Invoices: inv, IssuerID: iss.ID,
+		GatewayID: "test", Events: ev, LinkKey: []byte("demo-billing-links"), BaseURL: baseURL})
+	if err != nil {
+		return nil, err
+	}
+	pm, err := partners.New(partners.Options{Store: partners.NewMemoryStore(),
+		Config:  partners.Config{Agents: true, Resellers: true, Distributors: true},
+		LinkKey: []byte("demo-partner-links"), Billing: billing, Ledger: ledger.New(ledger.Options{}), Events: ev, BaseURL: baseURL,
+		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
+		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
+			return slug(c.Name), nil
+		}})
+	if err != nil {
+		return nil, err
+	}
+
+	// panel builds one panel with the demo logins; Tenancy only where the
+	// seat has a tenant.
+	panel := func(id string, tenancy bool) *filament.Panel {
+		p := filament.NewPanel(id).Path("/" + id).BrandName(brand).Login().
+			AuthValidator(seatAuth(id)).TokenValidator(seatToken(id))
+		if tenancy {
+			p.Tenancy(seatTenants())
+		}
+		if flutter != nil {
+			p.FlutterFS(flutter)
+		}
+		return p
+	}
+
+	platform := panel("platform", false)
+	panels.Admin(platform, billing)
+	panels.PartnersAdmin(platform, pm)
+
+	// The customers' panel: partners may be granted access (DelegatedAccess
+	// needs Roles on the panel).
+	customers := panel("app", true)
+	roles := filament.NewMemoryRoleStore()
+	_ = roles.SaveRole(ctx, filament.RoleDef{Name: "owner", Label: "Owner", Permissions: []string{"*"}})
+	for _, s := range Seats {
+		if s.Panel == "app" {
+			_ = roles.AddBinding(ctx, filament.RoleBinding{UserID: s.Email, Role: "owner", Panel: filament.AnyScope, Tenant: filament.AnyScope})
+		}
+	}
+	customers.Roles(roles)
+	panels.Customer(customers, billing)
+	panels.CustomerPartner(customers, pm)
+	panels.WhiteLabel(customers, pm)
+	open := panels.DelegatedAccess(customers, pm, panels.DelegatedAccessOptions{ReturnURL: "/reseller"})
+
+	agent := panel("agent", true)
+	panels.Agent(agent, pm)
+	reseller := panel("reseller", true)
+	panels.Reseller(reseller, pm, panels.AgentOptions{OpenCustomer: open})
+	panels.WhiteLabel(reseller, pm, panels.WhiteLabelOptions{Partners: true})
+	distributor := panel("distributor", true)
+	panels.Distributor(distributor, pm)
+
+	eng := golaravel.New()
+	eng.Router.Use(pm.TrackReferrals)
+	pay.Routes(eng.Router)
+	billing.Routes(eng.Router)
+	pm.Routes(eng.Router)
+	eng.GET("/healthz", func(c *gcontext.Context) error { return c.String(http.StatusOK, "ok") })
+	for _, p := range []*filament.Panel{platform, customers, agent, reseller, distributor} {
+		if err := p.Register(eng); err != nil {
+			return nil, err
+		}
+	}
+
+	a := &App{Billing: billing, Partners: pm, Payments: pay, Handler: sandbox(eng)}
+	if err := Seed(ctx, a, now); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// slug lowercases a name into letters, digits and single hyphens.
+func slug(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash && b.Len() > 0 {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	return strings.TrimSuffix(b.String(), "-")
+}
