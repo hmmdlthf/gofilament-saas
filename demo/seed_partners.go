@@ -40,7 +40,16 @@ func (s *seeder) setupProgram() error {
 		{Kind: partners.Agent, Key: "silver", Name: "Silver", Rank: 2, CommissionRate: 2000, Criteria: revenue(500000)},
 		{Kind: partners.Agent, Key: "gold", Name: "Gold", Rank: 3, CommissionRate: 2500, Criteria: revenue(2500000)},
 		{Kind: partners.Reseller, Key: "registered", Name: "Registered", Rank: 1, Discount: 2000, PaymentTermsDays: 30},
+		// The next tiers up, so Rae and Dan have one to work towards. Rae
+		// bills her customers herself and Dan earns through his resellers,
+		// so neither has revenue of their own: their criteria are customers
+		// and time in the program, out of reach in the seed (and nothing
+		// reviews tiers in the demo), so they stay on their first tiers.
+		{Kind: partners.Reseller, Key: "preferred", Name: "Preferred", Rank: 2, Discount: 2500, PaymentTermsDays: 30,
+			Criteria: []partners.Criterion{{Metric: partners.ActiveCustomers, Min: 10}, {Metric: partners.MonthsInProgram, Min: 12}}},
 		{Kind: partners.Distributor, Key: "distributor", Name: "Distributor", Rank: 1, Discount: 3000, PaymentTermsDays: 30},
+		{Kind: partners.Distributor, Key: "premier", Name: "Premier", Rank: 2, Discount: 3500, PaymentTermsDays: 45,
+			Criteria: []partners.Criterion{{Metric: partners.MonthsInProgram, Min: 24}}},
 	} {
 		saved, err := m.SaveTier(ctx, t)
 		if err != nil {

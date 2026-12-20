@@ -545,10 +545,16 @@ func seatsWork(t *testing.T, app *App) {
 		if code != 200 || !strings.Contains(body, "demo-"+s.Key) {
 			t.Errorf("%s: login = %d %s", s.Key, code, body)
 		}
-		for _, path := range []string{"/api/schema", "/api/widgets"} {
-			if code, body := get(app, "/"+s.Panel+path, s); code != 200 {
-				t.Errorf("%s %s = %d %.300s", s.Key, path, code, body)
-			}
+		if code, body := get(app, "/"+s.Panel+"/api/schema", s); code != 200 {
+			t.Errorf("%s schema = %d %.300s", s.Key, code, body)
+		}
+		// the dashboard shows something, not "Nothing to show yet"
+		shown := 0
+		for _, n := range dashboard(t, app, s) {
+			shown += n
+		}
+		if shown == 0 {
+			t.Errorf("%s's dashboard is empty", s.Key)
 		}
 	}
 }

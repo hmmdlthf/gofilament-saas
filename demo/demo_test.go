@@ -890,3 +890,44 @@ func TestCustomerDashboard(t *testing.T) {
 		t.Errorf("Chloe's dashboard %v", got)
 	}
 }
+
+// dashboard is a seat's widgets by heading (or ID when it has none), each
+// with how many stats or items it shows.
+func dashboard(t *testing.T, app *App, s Seat) map[string]int {
+	t.Helper()
+	code, body := get(app, "/"+s.Panel+"/api/widgets", s)
+	var w struct {
+		Widgets []struct {
+			ID      string            `json:"id"`
+			Heading string            `json:"heading"`
+			Stats   []json.RawMessage `json:"stats"`
+			Items   []json.RawMessage `json:"items"`
+		} `json:"widgets"`
+	}
+	if err := json.Unmarshal([]byte(body), &w); code != 200 || err != nil {
+		t.Fatalf("%s widgets = %d %.300s", s.Key, code, body)
+	}
+	out := map[string]int{}
+	for _, x := range w.Widgets {
+		out[payment.Pick(x.Heading, x.ID)] = len(x.Stats) + len(x.Items)
+	}
+	return out
+}
+
+// Every partner seat has a next tier to work towards, and stays on its
+// own tier in the seed (Rae's discount, and so her margin, is her
+// tier's). Dan's dashboard shows his stats.
+func TestPartnerSeatsSeeANextTier(t *testing.T) {
+	app := mustBuild(t)
+	ctx := context.Background()
+	for key, tier := range map[string]string{"agent": "Silver", "reseller": "Registered", "distributor": "Distributor"} {
+		s := seatByKey(key)
+		if d := dashboard(t, app, s); d["Next tier"] == 0 || d["partner-stats"] == 0 {
+			t.Errorf("%s's dashboard %v", key, d)
+		}
+		p := partnerByEmail(t, app, s.Email)
+		if got, err := app.Partners.Tier(ctx, p.TierID); err != nil || got.Name != tier {
+			t.Errorf("%s's tier %+v %v, want %s", key, got, err, tier)
+		}
+	}
+}
