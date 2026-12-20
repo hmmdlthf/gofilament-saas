@@ -25,6 +25,10 @@ import (
 
 const brand = "Cloudly"
 
+// testGatewaySecret signs the test gateway's notifications; the sign-up
+// flow sends its own "card saved" notification with it.
+const testGatewaySecret = "demo"
+
 // App is one generation of the demo: its managers and the handler over
 // them. The hourly reset builds a new one.
 type App struct {
@@ -35,6 +39,7 @@ type App struct {
 
 	clock *clock
 	names *tenantNamer
+	tries tryCounter
 }
 
 // clock is the managers' clock. While the seed runs it is set by hand, to
@@ -90,7 +95,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	reg.Register(payment.TestDriver())
 	pay := payment.NewManager(payment.Options{Registry: reg, BaseURL: baseURL, Events: ev})
 	if err := pay.SaveGateway(ctx, &payment.GatewayConfig{ID: "test", Driver: "test", Name: "Test cards", Enabled: true,
-		Settings: map[string]string{"signing_secret": "demo"}}); err != nil {
+		Settings: map[string]string{"signing_secret": testGatewaySecret}}); err != nil {
 		return nil, err
 	}
 	inv := invoice.New(invoice.Options{Events: ev, Now: clk.Now})
@@ -163,13 +168,15 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	billing.Routes(eng.Router)
 	pm.Routes(eng.Router)
 	eng.GET("/healthz", func(c *gcontext.Context) error { return c.String(http.StatusOK, "ok") })
+	a := &App{Billing: billing, Partners: pm, Payments: pay, clock: clk, names: names}
+	a.routes(eng.Router)
 	for _, p := range []*filament.Panel{platform, customers, agent, reseller, distributor} {
 		if err := p.Register(eng); err != nil {
 			return nil, err
 		}
 	}
 
-	a := &App{Billing: billing, Partners: pm, Payments: pay, Handler: sandbox(eng), clock: clk, names: names}
+	a.Handler = sandbox(eng)
 	if err := Seed(ctx, a, now); err != nil {
 		return nil, err
 	}

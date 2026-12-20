@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -474,5 +475,232 @@ func TestNextReset(t *testing.T) {
 	got = nextReset(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
 	if want := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC); !got.Equal(want) {
 		t.Fatalf("on the hour: %v", got)
+	}
+}
+
+// formPost posts a form the way a browser does: it first loads the start
+// page for the CSRF cookie, then sends the cookie and the _token field,
+// together with any extra cookies (the referral cookie).
+func formPost(app *App, path string, form url.Values, extra ...*http.Cookie) *httptest.ResponseRecorder {
+	return formPostFrom(app, "", path, form, extra...)
+}
+
+// formPostFrom is formPost from a given client address, to stay under the
+// sandbox's per-IP write limit when a test posts many forms.
+func formPostFrom(app *App, ip, path string, form url.Values, extra ...*http.Cookie) *httptest.ResponseRecorder {
+	getHome := httptest.NewRequest("GET", "/", nil)
+	getHome.RemoteAddr = ip
+	home := serve(app, getHome)
+	var token string
+	var cookies []*http.Cookie
+	for _, c := range home.Result().Cookies() {
+		if c.Name == "XSRF-TOKEN" {
+			token = c.Value
+			cookies = append(cookies, c)
+		}
+	}
+	f := url.Values{}
+	for k, v := range form {
+		f[k] = v
+	}
+	f.Set("_token", token)
+	req := httptest.NewRequest("POST", path, strings.NewReader(f.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = ip
+	for _, c := range append(cookies, extra...) {
+		req.AddCookie(c)
+	}
+	return serve(app, req)
+}
+
+// referralCookies follows a partner's first referral link.
+func referralCookies(t *testing.T, app *App, p *partners.Partner) []*http.Cookie {
+	t.Helper()
+	codes, err := app.Partners.Codes(context.Background(), p.ID)
+	if err != nil || len(codes) == 0 {
+		t.Fatalf("codes %v %v", codes, err)
+	}
+	u, err := url.Parse(app.Partners.ReferralLink(codes[0].ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := serve(app, httptest.NewRequest("GET", u.Path, nil))
+	if len(rec.Result().Cookies()) == 0 {
+		t.Fatalf("referral link set no cookie: %d", rec.Code)
+	}
+	return rec.Result().Cookies()
+}
+
+func pendingCommissions(t *testing.T, app *App, p *partners.Partner) int {
+	t.Helper()
+	list, _, err := app.Partners.Commissions(context.Background(), partners.CommissionQuery{PartnerID: p.ID, PerPage: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range list {
+		if c.Status == partners.Pending {
+			n++
+		}
+	}
+	return n
+}
+
+func allCommissions(t *testing.T, app *App, p *partners.Partner) int {
+	t.Helper()
+	_, total, err := app.Partners.Commissions(context.Background(), partners.CommissionQuery{PartnerID: p.ID, PerPage: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+func TestTrySignupCreditsTheAgent(t *testing.T) {
+	app := mustBuild(t)
+	ari := partnerByEmail(t, app, "ari@agents.test")
+	before := pendingCommissions(t, app, ari)
+	cookies := referralCookies(t, app, ari)
+	rec := formPost(app, "/demo/signup", url.Values{"company": {"Test Co"}, "plan": {"team"}}, cookies...)
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "Signed up Test Co. Credited to Ari&#39;s referral link: a commission is now on hold.") {
+		t.Fatalf("signup = %d %s", rec.Code, body)
+	}
+	if after := pendingCommissions(t, app, ari); after != before+1 {
+		t.Fatalf("on-hold commissions %d -> %d", before, after)
+	}
+	c, err := app.Billing.CustomerByTenant(context.Background(), "try-1")
+	if err != nil || c.Name != "Test Co" {
+		t.Fatalf("customer %v %v", c, err)
+	}
+	sub, err := app.Billing.Subscription(context.Background(), mustSubID(t, app, c))
+	if err != nil || sub.Status != saas.Active {
+		t.Fatalf("subscription %+v %v", sub, err)
+	}
+}
+
+func mustSubID(t *testing.T, app *App, c *saas.Customer) string {
+	t.Helper()
+	subs, _, err := app.Billing.Subscriptions(context.Background(), saas.SubscriptionQuery{CustomerID: c.ID})
+	if err != nil || len(subs) != 1 {
+		t.Fatalf("subscriptions %v %v", subs, err)
+	}
+	return subs[0].ID
+}
+
+func TestTrySignupWithoutReferral(t *testing.T) {
+	app := mustBuild(t)
+	ari := partnerByEmail(t, app, "ari@agents.test")
+	before := allCommissions(t, app, ari)
+	rec := formPost(app, "/demo/signup", url.Values{"company": {"Plain Co"}, "plan": {"starter"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "No referral link was used") {
+		t.Fatalf("signup = %d %s", rec.Code, rec.Body.String())
+	}
+	if after := allCommissions(t, app, ari); after != before {
+		t.Fatalf("commissions %d -> %d", before, after)
+	}
+}
+
+func TestTrySignupCap(t *testing.T) {
+	app := mustBuild(t)
+	for i := range maxTrySignups {
+		rec := formPostFrom(app, "198.51.100."+strconv.Itoa(10+i)+":5000", "/demo/signup", url.Values{"company": {"Co " + strconv.Itoa(i)}, "plan": {"starter"}})
+		if rec.Code != 200 {
+			t.Fatalf("signup %d = %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	rec := formPostFrom(app, "198.51.100.99:5000", "/demo/signup", url.Values{"company": {"One Too Many"}, "plan": {"starter"}})
+	if rec.Code != 429 || !strings.Contains(rec.Body.String(), "The demo is full for this hour; it resets at 10:00 UTC.") {
+		t.Fatalf("51st = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTrySignupValidates(t *testing.T) {
+	app := mustBuild(t)
+	customers, _ := seedCounts(t, app)
+	for _, f := range []url.Values{
+		{"company": {""}, "plan": {"team"}},
+		{"company": {"   "}, "plan": {"team"}},
+		{"company": {strings.Repeat("x", 61)}, "plan": {"team"}},
+		{"company": {"Fine Co"}, "plan": {"enterprise"}},
+		{"company": {"Fine Co"}},
+	} {
+		if rec := formPost(app, "/demo/signup", f); rec.Code != 422 {
+			t.Errorf("%v = %d", f, rec.Code)
+		}
+	}
+	if after, _ := seedCounts(t, app); after != customers {
+		t.Fatalf("customers %d -> %d", customers, after)
+	}
+}
+
+func TestTrySignupNeedsCSRFToken(t *testing.T) {
+	app := mustBuild(t)
+	req := httptest.NewRequest("POST", "/demo/signup", strings.NewReader("company=Evil&plan=team"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if rec := serve(app, req); rec.Code != 403 {
+		t.Fatalf("no token = %d", rec.Code)
+	}
+}
+
+func TestOnboardVerifiesTheAccount(t *testing.T) {
+	app := mustBuild(t)
+	ctx := context.Background()
+	rae := partnerByEmail(t, app, "rae@stackshop.test")
+	acct, err := app.Partners.PayoutAccountOf(ctx, rae.ID)
+	if err != nil || acct.Status != payment.AccountOnboarding {
+		t.Fatalf("before: %+v %v", acct, err)
+	}
+	if rec := serve(app, httptest.NewRequest("GET", "/demo/onboard?partner="+rae.ID+"&return=/reseller/", nil)); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), "Complete setup") {
+		t.Fatalf("onboard page = %d %s", rec.Code, rec.Body.String())
+	}
+	rec := formPost(app, "/demo/onboard", url.Values{"partner": {rae.ID}, "return": {"/reseller/"}})
+	if rec.Code != 303 || rec.Header().Get("Location") != "/reseller/" {
+		t.Fatalf("redirect = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if acct, err = app.Partners.PayoutAccountOf(ctx, rae.ID); err != nil || acct.Status == payment.AccountOnboarding {
+		t.Fatalf("after: %+v %v", acct, err)
+	}
+}
+
+func TestOnboardOnlyFollowsLocalReturns(t *testing.T) {
+	app := mustBuild(t)
+	rae := partnerByEmail(t, app, "rae@stackshop.test")
+	for _, ret := range []string{"https://evil.test/", "//evil.test/", "/\\evil.test", "javascript:alert(1)", "", "reseller"} {
+		rec := formPost(app, "/demo/onboard", url.Values{"partner": {rae.ID}, "return": {ret}})
+		if rec.Code != 303 || rec.Header().Get("Location") != "/" {
+			t.Errorf("return %q -> %d %q", ret, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if rec := formPost(app, "/demo/onboard", url.Values{"partner": {"nobody"}, "return": {"/"}}); rec.Code != 404 {
+		t.Errorf("unknown partner = %d", rec.Code)
+	}
+}
+
+func TestStartPageListsEverySeat(t *testing.T) {
+	app := mustBuild(t)
+	rec := serve(app, httptest.NewRequest("GET", "/", nil))
+	body := rec.Body.String()
+	if rec.Code != 200 {
+		t.Fatalf("GET / = %d", rec.Code)
+	}
+	for _, s := range Seats {
+		if !strings.Contains(body, s.Name) || !strings.Contains(body, `href="/`+s.Panel+`/"`) {
+			t.Errorf("start page lacks %s (%s)", s.Name, s.Panel)
+		}
+	}
+	for _, want := range []string{"Cloudly", "Sample data resets every hour", "Try a sign-up"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("start page lacks %q", want)
+		}
+	}
+}
+
+func TestStatusEndpoint(t *testing.T) {
+	app := mustBuild(t)
+	rec := serve(app, httptest.NewRequest("GET", "/demo/status", nil))
+	var got map[string]int
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got["reset_every_minutes"] != 60 || got["next_reset_minutes"] < 0 || got["next_reset_minutes"] > 60 {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
 }
