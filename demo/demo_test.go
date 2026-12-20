@@ -955,3 +955,14 @@ func TestFlutterOnboardingReturnsToTheScreen(t *testing.T) {
 		t.Fatalf("return URL %q %v", acct.Data["return_url"], err)
 	}
 }
+
+func TestPublicURL(t *testing.T) {
+	t.Setenv("DEMO_BASE_URL", "")
+	if got := publicURL(); got != defaultBaseURL {
+		t.Fatalf("without DEMO_BASE_URL, publicURL = %q, want %q", got, defaultBaseURL)
+	}
+	t.Setenv("DEMO_BASE_URL", "https://demo.example.test")
+	if got := publicURL(); got != "https://demo.example.test" {
+		t.Fatalf("publicURL = %q, want the DEMO_BASE_URL value", got)
+	}
+}

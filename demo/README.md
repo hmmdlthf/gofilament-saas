@@ -50,7 +50,7 @@ Flows to try:
 
 | | |
 | --- | --- |
-| Accounts | The six seats above. There is no sign-up and no password reset, and the seats are the only way in |
+| Accounts | Only the six demo sign-ins. "Try a sign-up" makes a customer record, not a login. There is no password reset |
 | Data | In memory and shared between all visitors. What one visitor does, the next one sees, until the hourly reset |
 | Reset | Every hour, on the hour (UTC), the data goes back to the same generated sample. `/demo/status` says how long is left |
 | Money | None. The payment provider is a pretend one (golaravel's test driver) and nothing is charged or paid. Payouts use the same test driver |
@@ -93,9 +93,9 @@ Before the first run:
 3. **Variable `DEMO_PORT`:** a free port pair. It has no default, and the job
    fails at once without it. Do not use 8095/8096 or 8098/8099, which other
    apps on the server use.
-4. **Environment variable `DEMO_BASE_URL`** on the app: `https://saas-demo.gofilament.elridhma.com`.
-   It is the address the pretend payment provider's links use. Set it once
-   with goplesk (the deploy request carries no variables). Without it the
-   links point at `http://localhost:8080`.
-
 Optional variables: `DEMO_DOMAIN`, `DEMO_APP` and `GOPLESK_URL`.
+
+The pretend payment provider's links need the demo's public address. The
+workflow builds `https://$DEMO_DOMAIN` into the binary. The environment
+variable `DEMO_BASE_URL` overrides it when set. Without either, links point at
+`http://localhost:8080`.

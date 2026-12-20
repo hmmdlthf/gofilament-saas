@@ -79,16 +79,26 @@ func (c *clock) run() {
 	c.mu.Unlock()
 }
 
+// defaultBaseURL is the address links point at when DEMO_BASE_URL is not
+// set. The deploy workflow sets it at build time (-X main.defaultBaseURL=...).
+var defaultBaseURL = "http://localhost:8080"
+
+// publicURL is the demo's public address: DEMO_BASE_URL if set, else
+// defaultBaseURL.
+func publicURL() string {
+	if u := os.Getenv("DEMO_BASE_URL"); u != "" {
+		return u
+	}
+	return defaultBaseURL
+}
+
 // Build wires the billing and partner managers on in-memory stores with
 // golaravel's test payment driver, registers the five panels, seeds the
 // data and returns the app behind the sandbox. flutter is the embedded
 // Flutter build, or nil.
 func Build(now time.Time, flutter fs.FS) (*App, error) {
 	ctx := context.Background()
-	baseURL := os.Getenv("DEMO_BASE_URL")
-	if baseURL == "" {
-		baseURL = "http://localhost:8080"
-	}
+	baseURL := publicURL()
 
 	clk := newClock(now)
 	clk.set(now)
