@@ -5,7 +5,9 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -61,12 +63,13 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	names := newTenantNamer()
 	pm, err := partners.New(partners.Options{Store: partners.NewMemoryStore(),
 		Config:  partners.Config{Agents: true, Resellers: true, Distributors: true},
 		LinkKey: []byte("demo-partner-links"), Billing: billing, Ledger: ledger.New(ledger.Options{}), Events: ev, BaseURL: baseURL,
-		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
+		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return partnerTenant(p), nil },
 		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
-			return slug(c.Name), nil
+			return names.customer(c.Name), nil
 		}})
 	if err != nil {
 		return nil, err
@@ -147,4 +150,46 @@ func slug(s string) string {
 		}
 	}
 	return strings.TrimSuffix(b.String(), "-")
+}
+
+// partnerTenant is a partner's tenant: the seat's fixed one when the
+// partner's email is a seat's (the partners manager picks its own IDs),
+// else "org-" + its ID.
+func partnerTenant(p *partners.Partner) string {
+	for _, s := range Seats {
+		if s.Tenant != "" && strings.EqualFold(s.Email, p.Email) {
+			return s.Tenant
+		}
+	}
+	return "org-" + p.ID
+}
+
+// tenantNamer hands out customer tenants: stable from the name, never a
+// seat's tenant and never one already handed out by this App.
+type tenantNamer struct {
+	mu   sync.Mutex
+	used map[string]bool
+}
+
+func newTenantNamer() *tenantNamer {
+	n := &tenantNamer{used: map[string]bool{}}
+	for _, s := range Seats {
+		n.used[s.Tenant] = true
+	}
+	return n
+}
+
+func (n *tenantNamer) customer(name string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	base := slug(name)
+	if base == "" {
+		base = "customer"
+	}
+	id := base
+	for i := 2; n.used[id]; i++ {
+		id = base + "-" + strconv.Itoa(i)
+	}
+	n.used[id] = true
+	return id
 }

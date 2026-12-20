@@ -17,8 +17,9 @@ type Seat struct {
 }
 
 // Seats are the six demo logins. Their tenants are fixed so a token issued
-// before a reset still works on the new data: partner seats use
-// "org-" + the partner's ID (see Build's ProvisionTenant).
+// before a reset still works on the new data. Partner seats' tenants are
+// fixed strings; ProvisionTenant gives them to the partner whose email is
+// the seat's (partners picks its own IDs).
 var Seats = []Seat{
 	{"platform", "Priya Platform", "admin@cloudly.test", "platform", ""},
 	{"owner", "Omar Owner", "owner@northwind.test", "app", "northwind"},

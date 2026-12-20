@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+
 	"encoding/json"
+	"github.com/golaravel/gofilament-saas/partners"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,5 +101,48 @@ func TestSeatCannotUseAnotherTenant(t *testing.T) {
 	}
 	if got := tenantFor("bluebird"); got != "" {
 		t.Fatalf("another seat's tenant: active_tenant = %q", got)
+	}
+}
+
+func TestPartnerSeatTenantsFollowEmail(t *testing.T) {
+	app := mustBuild(t)
+	ctx := context.Background()
+	if _, err := app.Partners.UpdateSettings(ctx, func(s *partners.Settings) error {
+		s.Join = map[partners.Kind]partners.JoinMode{partners.Agent: partners.JoinOpen}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(kind partners.Kind, name, email string) *partners.Partner {
+		p, err := app.Partners.Apply(ctx, partners.Application{Kind: kind, Name: name, Email: email, Country: "DE"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err = app.Partners.Approve(ctx, p.ID, partners.ApproveRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := apply(partners.Agent, "Ari Agency", "ari@agents.test"); p.TenantID != "org-p-ari" {
+		t.Fatalf("seat partner tenant = %q", p.TenantID)
+	}
+	if p := apply(partners.Agent, "Other Agency", "other@agents.test"); p.TenantID != "org-"+p.ID {
+		t.Fatalf("other partner tenant = %q (id %s)", p.TenantID, p.ID)
+	}
+}
+
+func TestCustomerTenantsNeverCollide(t *testing.T) {
+	n := newTenantNamer()
+	seen := map[string]bool{"northwind": true, "bluebird": true}
+	for _, name := range []string{"Northwind", "Northwind", "Bluebird", "Acme Co", "Acme Co"} {
+		id := n.customer(name)
+		if seen[id] {
+			t.Fatalf("%q got %q twice or a seat's tenant", name, id)
+		}
+		seen[id] = true
+	}
+	if n.customer("Northwind") == "northwind" {
+		t.Fatal("seat tenant handed out")
 	}
 }
