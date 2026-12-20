@@ -13,7 +13,7 @@ import (
 )
 
 // Seed fills a fresh App with the sample data: three plans, a few dozen
-// customers in every state, and the four partners with their history. It
+// customers in every state, and the partners with their history. It
 // replays about a year on the App's clock, so every record is made by the
 // managers' own calls at a date relative to now, and the result is the
 // same on every reset (a fixed random seed picks names and amounts).
@@ -37,6 +37,7 @@ func Seed(ctx context.Context, a *App, now time.Time) error {
 	s.agentHistory()
 	s.resellerHistory()
 	s.distributorHistory()
+	s.secondAgent()
 	if err := s.run(); err != nil {
 		return err
 	}
@@ -61,6 +62,7 @@ type seeder struct {
 	prices             map[string]*saas.Price // "starter/month"
 	silver             *partners.Tier
 	ari, rae, dan, sub *partners.Partner
+	bea                *partners.Partner // a second agent, not a seat
 }
 
 // event is one dated step of the history.

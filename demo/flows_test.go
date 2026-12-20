@@ -185,10 +185,10 @@ func flowUpgradeAndPay(t *testing.T, app *App) {
 
 func TestFlowUpgradeAndPay(t *testing.T) { flowUpgradeAndPay(t, mustBuild(t)) }
 
-// flowPayoutBatch: the platform sends the draft batch. Its one payout is
-// Ari's, ending in .13, which the test driver fails on sending; a status
-// sync (Payments.SyncPayouts, standing in for the scheduler) leaves it
-// failed, and Ari's earlier payout still reads paid.
+// flowPayoutBatch: the platform sends the draft batch of two payouts.
+// Ari's ends in .13, which the test driver fails on sending; the other
+// (Bea's) is processing until a status sync (Payments.SyncPayouts,
+// standing in for the scheduler) reports it paid.
 func flowPayoutBatch(t *testing.T, app *App) {
 	t.Helper()
 	ctx := context.Background()
@@ -204,33 +204,46 @@ func flowPayoutBatch(t *testing.T, app *App) {
 		t.Fatal("no draft batch on the screen")
 	}
 	pos, _ := app.Partners.BatchPayouts(ctx, batchID)
-	if len(pos) != 1 || pos[0].PartnerID != ari.ID || pos[0].Amount%100 != 13 {
+	if len(pos) != 2 {
 		t.Fatalf("batch payouts %+v", pos)
 	}
-	failing := pos[0].ID
+	var failing, paying string
+	for _, p := range pos {
+		if p.Amount%100 == 13 && p.PartnerID == ari.ID {
+			failing = p.ID
+		} else if p.Amount%100 != 13 {
+			paying = p.ID
+		}
+	}
+	if failing == "" || paying == "" {
+		t.Fatalf("batch payouts %+v", pos)
+	}
 	must(t, app, platform, "POST", "/platform/api/resources/partner-payout-batches/"+batchID+"/actions/send", nil)
 	if _, err := app.Payments.SyncPayouts(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
 
+	// staff see one paid and one failed
 	status := map[string]string{}
-	for _, r := range rows(t, must(t, app, agent, "GET", "/agent/api/resources/partner-payouts", nil)) {
+	for _, r := range rows(t, must(t, app, platform, "GET", "/platform/api/resources/partner-payouts?per_page=100", nil)) {
 		status[field(r, "id")] = field(r, "status_text")
 	}
-	if !strings.HasPrefix(status[failing], "Failed") {
-		t.Fatalf("the .13 payout on Ari's screen: %v", status)
+	if status[paying] != "Paid" || !strings.HasPrefix(status[failing], "Failed") {
+		t.Fatalf("payouts on the staff screen: paying %q, failing %q", status[paying], status[failing])
 	}
-	paid := 0
-	for id, st := range status {
-		if id != failing && st == "Paid" {
-			paid++
-		}
+	// Ari sees his failed
+	mine := map[string]string{}
+	for _, r := range rows(t, must(t, app, agent, "GET", "/agent/api/resources/partner-payouts", nil)) {
+		mine[field(r, "id")] = field(r, "status_text")
 	}
-	if paid == 0 {
-		t.Fatalf("no paid payout on Ari's screen: %v", status)
+	if !strings.HasPrefix(mine[failing], "Failed") {
+		t.Fatalf("the .13 payout on Ari's screen: %v", mine)
 	}
 	if p, _ := app.Partners.Payout(ctx, failing); p.Status != "failed" {
 		t.Fatalf("the .13 payout %+v", p)
+	}
+	if p, _ := app.Partners.Payout(ctx, paying); p.Status != "paid" {
+		t.Fatalf("the other payout %+v", p)
 	}
 }
 

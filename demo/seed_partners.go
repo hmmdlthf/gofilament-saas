@@ -9,7 +9,7 @@ import (
 	"github.com/golaravel/golaravel/pkg/payment"
 )
 
-// The partner side of the seed: the program, the four partners and what
+// The partner side of the seed: the program, the partners and what
 // they did over the last months.
 
 // setupProgram opens sign-up, publishes the agreements and saves the tiers
@@ -295,4 +295,45 @@ func (s *seeder) distributorHistory() {
 	for _, d := range []int{6, 9} {
 		s.order(func() *partners.Partner { return s.sub }, s.lastMonth.AddDate(0, 0, d))
 	}
+}
+
+// secondAgent: Bea, an agent without a seat, so the payout batch has a
+// payout that goes through next to Ari's .13 one. She joined in the
+// spring and referred one yearly customer before last month; its
+// commission is approved and owed (Bronze, 15% of 490.00: 73.50).
+func (s *seeder) secondAgent() {
+	s.on(s.ago(240), "bea joins", func() error {
+		var err error
+		if s.bea, err = s.join(partners.Application{Kind: partners.Agent, Name: "Bea Bridge Referrals", Contact: "Bea Bridge",
+			Email: "bea@bridgereferrals.test", Country: "IE", Address: "7 Quay Street, Galway"}, partners.ApproveRequest{}, ""); err != nil {
+			return err
+		}
+		_, err = s.m.CreateCode(s.ctx, s.bea.ID, "bea-bridge", "Newsletter")
+		return err
+	})
+	company := s.company()
+	s.on(s.lastMonth.AddDate(0, 0, -20), "bea's referral "+company, func() error {
+		c, err := s.customer(company)
+		if err != nil {
+			return err
+		}
+		if _, err := s.m.Attribute(s.ctx, partners.AttributeRequest{TenantID: c.TenantID, Code: "bea-bridge",
+			CustomerEmail: c.Email, CustomerLabel: c.Name}); err != nil {
+			return err
+		}
+		_, err = s.subscribe(c, "team/year")
+		return err
+	})
+	s.on(s.lastMonth.AddDate(0, 0, 3), "approve bea's commission", func() error {
+		list, _, err := s.m.Commissions(s.ctx, partners.CommissionQuery{PartnerID: s.bea.ID, Status: partners.Pending, PerPage: 100})
+		if err != nil {
+			return err
+		}
+		for _, c := range list {
+			if _, err := s.m.ApproveCommission(s.ctx, c.ID, staff); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

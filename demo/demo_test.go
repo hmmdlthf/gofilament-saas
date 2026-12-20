@@ -324,7 +324,8 @@ func TestSeedShape(t *testing.T) {
 		}
 	}
 
-	// one draft batch, with a payout ending in .13
+	// one draft batch of two payouts: Ari's ends in .13 (it fails), the
+	// other goes through
 	batches, _, _ := m.PayoutBatches(ctx, 1, 50)
 	if len(batches) != 1 || batches[0].Status != payment.BatchDraft {
 		t.Fatalf("batches %+v", batches)
@@ -334,9 +335,12 @@ func TestSeedShape(t *testing.T) {
 	for _, p := range pos {
 		if p.Amount%100 == 13 {
 			fails++
+			if p.PartnerID != ari.ID {
+				t.Errorf("the .13 payout isn't Ari's: %+v", p)
+			}
 		}
 	}
-	if fails != 1 {
+	if len(pos) != 2 || fails != 1 {
 		t.Errorf("batch payouts %+v", pos)
 	}
 
