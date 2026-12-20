@@ -1000,7 +1000,17 @@ func TestPayoutOnboardingReturnsToThePanel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "/partner/resources/partner-payout-account"; got.Data["return_url"] != want {
-		t.Fatalf("return URL %q, want %q", got.Data["return_url"], want)
+	// the address is the web panel's real page: it opens
+	back := got.Data["return_url"]
+	if !strings.HasPrefix(back, "/partner/") || !strings.HasSuffix(back, "partner-payout-account") {
+		t.Fatalf("return URL %q", back)
+	}
+	req := httptest.NewRequest("GET", "http://example.com"+back, nil)
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant-ID", p.TenantID)
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET %s = %d", back, rec.Code)
 	}
 }

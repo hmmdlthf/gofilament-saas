@@ -798,8 +798,15 @@ func TestPanelOnboardingGoesThroughTheStandIn(t *testing.T) {
 	// the marked return route is the real one: it syncs and goes back to
 	// Dan's payout account screen
 	done := serve(app, httptest.NewRequest("GET", next, nil))
-	if done.Code != 303 || done.Header().Get("Location") != "/distributor/resources/partner-payout-account" {
-		t.Fatalf("marked return = %d %q", done.Code, done.Header().Get("Location"))
+	back := done.Header().Get("Location")
+	if done.Code != 303 || !strings.HasPrefix(back, "/distributor/") || !strings.HasSuffix(back, "partner-payout-account") {
+		t.Fatalf("marked return = %d %q", done.Code, back)
+	}
+	// and that page opens for Dan (this build has no Flutter: the web panel)
+	req := httptest.NewRequest("GET", back, nil)
+	req.Header.Set("Authorization", "Bearer demo-"+seat.Key)
+	if rec := serve(app, req); rec.Code != 200 {
+		t.Fatalf("GET %s = %d", back, rec.Code)
 	}
 	acct, err := app.Partners.PayoutAccountOf(ctx, dan.ID)
 	if err != nil || acct.Status == payment.AccountOnboarding {
