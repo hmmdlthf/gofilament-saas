@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/gofilament/pkg/filament"
+	"github.com/golaravel/gofilament/pkg/widgets"
 	gcontext "github.com/golaravel/golaravel/pkg/context"
 	"github.com/golaravel/golaravel/pkg/events"
 	"github.com/golaravel/golaravel/pkg/golaravel"
@@ -152,6 +154,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	}
 	customers.Roles(roles)
 	panels.Customer(customers, billing)
+	customers.Widgets(customerDashboard(billing))
 	panels.CustomerPartner(customers, pm)
 	panels.WhiteLabel(customers, pm)
 	open := panels.DelegatedAccess(customers, pm, panels.DelegatedAccessOptions{ReturnURL: "/reseller"})
@@ -184,6 +187,63 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	}
 	clk.run()
 	return a, nil
+}
+
+// customerDashboard is the customers' landing screen: the plan, its state,
+// when it renews or ends, and what the customer owes.
+func customerDashboard(b *saas.Billing) *widgets.StatsOverviewWidget {
+	return widgets.NewStatsOverviewWidget(func(ctx *filament.Context) []widgets.Stat {
+		c, tenant := ctx.GoContext(), ctx.Tenant()
+		if tenant == "" {
+			return nil
+		}
+		plan, state, when, whenLabel := "No plan", "Choose one under Subscription", "–", "Renews"
+		billedTo := ""
+		if s, err := b.LiveSubscription(c, tenant); err == nil && s != nil {
+			if p, err := b.Plan(c, s.PlanID); err == nil {
+				plan = p.Name
+			}
+			billedTo = s.BilledTo
+			state = map[saas.Status]string{saas.Trialing: "Trial", saas.Active: "Active", saas.PastDue: "Past due"}[s.Status]
+			end := s.CurrentPeriodEnd
+			switch {
+			case s.Status == saas.Trialing && !s.TrialEnd.IsZero():
+				whenLabel, end = "Trial ends", s.TrialEnd
+			case s.CancelAtPeriodEnd:
+				whenLabel = "Ends"
+			}
+			if !end.IsZero() {
+				when = end.Format("2006-01-02")
+			}
+		}
+		due, open := map[string]int64{}, 0
+		list, _, _ := b.Invoices().Invoices(saas.InvoiceContext(c), invoice.Query{CustomerID: tenant, Kind: invoice.KindInvoice,
+			Status: invoice.Open, Limit: 100})
+		for _, inv := range list {
+			due[inv.Currency] += inv.AmountDue
+			open++
+		}
+		dueText, dueNote, dueColor := "None", "Nothing to pay", "success"
+		if open > 0 {
+			var parts []string
+			for cur, amt := range due {
+				parts = append(parts, payment.FormatMoney(amt, cur))
+			}
+			sort.Strings(parts)
+			dueText, dueNote, dueColor = strings.Join(parts, ", "), strconv.Itoa(open)+" open invoice(s), under Invoices", "danger"
+		} else if billedTo != "" {
+			dueNote = "Your partner bills you"
+		}
+		stateColor := "success"
+		if state == "Past due" {
+			stateColor = "danger"
+		}
+		return []widgets.Stat{
+			*widgets.NewStat("Plan", plan).Description(state).Color(stateColor),
+			*widgets.NewStat(whenLabel, when).Description("Your current period").Color("info"),
+			*widgets.NewStat("Amount due", dueText).Description(dueNote).Color(dueColor),
+		}
+	}).Span(3).Key("customer-plan")
 }
 
 // slug lowercases a name into letters, digits and single hyphens.

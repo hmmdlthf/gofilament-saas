@@ -840,3 +840,39 @@ func TestLiveSyncsPayouts(t *testing.T) {
 		t.Fatal("the loop did not stop")
 	}
 }
+
+// widgetStats is the labels and values of a panel's stats widgets as a
+// seat sees them.
+func widgetStats(t *testing.T, app *App, s Seat) map[string]string {
+	t.Helper()
+	code, body := get(app, "/"+s.Panel+"/api/widgets", s)
+	var w struct {
+		Widgets []struct {
+			Stats []struct {
+				Label string `json:"label"`
+				Value string `json:"value"`
+			} `json:"stats"`
+		} `json:"widgets"`
+	}
+	if err := json.Unmarshal([]byte(body), &w); code != 200 || err != nil {
+		t.Fatalf("%s widgets = %d %s", s.Key, code, body)
+	}
+	out := map[string]string{}
+	for _, x := range w.Widgets {
+		for _, st := range x.Stats {
+			out[st.Label] = st.Value
+		}
+	}
+	return out
+}
+
+// The customers' dashboard shows the plan, its state and what is due.
+func TestCustomerDashboard(t *testing.T) {
+	app := mustBuild(t)
+	if got := widgetStats(t, app, seatByKey("owner")); got["Plan"] != "Starter" || got["Amount due"] == "" {
+		t.Errorf("Omar's dashboard %v", got)
+	}
+	if got := widgetStats(t, app, seatByKey("client")); got["Plan"] != "Team" {
+		t.Errorf("Chloe's dashboard %v", got)
+	}
+}
