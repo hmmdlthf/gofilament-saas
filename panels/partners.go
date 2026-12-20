@@ -1272,8 +1272,13 @@ func tiersResource(m *partners.Manager) *filament.BaseResource[*TierRow] {
 func payPick(v ...string) string { return payment.Pick(v...) }
 
 // help sets a field's helper text and returns the field.
-func help[T interface{ HelperText(string) *forms.BaseField }](c T, text string) T {
-	c.HelperText(text)
+func help[T any](c T, text string) T {
+	switch f := any(c).(type) {
+	case *forms.TextareaField:
+		f.HelperText(text)
+	case interface{ HelperText(string) *forms.BaseField }:
+		f.HelperText(text)
+	}
 	return c
 }
 
