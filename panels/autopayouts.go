@@ -256,7 +256,10 @@ func payoutStatusText(p *partners.Payout) string {
 	case "paid":
 		return "Paid"
 	case "failed":
-		return strings.TrimSpace("Failed " + p.Failure)
+		if reason := strings.TrimSpace(p.Failure); reason != "" {
+			return "Failed: " + reason
+		}
+		return "Failed"
 	case "canceled":
 		return "Canceled"
 	case "returned":
