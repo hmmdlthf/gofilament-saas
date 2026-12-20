@@ -35,11 +35,13 @@ Flows to try:
 - **Payouts:** as Priya, send the draft payout batch. Ari's account has a
   payout that fails, and the other settles. Payout statuses are checked once a
   minute, so a payout shows as paid within a minute.
-- **Payout setup:** a partner's "Finish setup" button opens a small page at
+- **Payout setup:** as Dan, open Payout account: the row reads "Finish
+  setting up". Its "Finish at the gateway" action opens a small page at
   `/demo/onboard` that stands in for the payment provider. Anyone can press
   "Complete setup", and the account shows as verified.
 - **Reseller ordering:** as Rae, add a client and order a plan for it. The
-  margin shows in Rae's ledger.
+  margin shows under My prices and in the wholesale charge Cloudly bills
+  Rae.
 - **Transfers:** as Omar, accept or decline the transfer Rae asked for.
 - **Delegated access:** as Rae, open Bluebird's workspace from the customers
   list, work in it and leave.
@@ -54,9 +56,10 @@ Flows to try:
 | Data | In memory and shared between all visitors. What one visitor does, the next one sees, until the hourly reset |
 | Reset | Every hour, on the hour (UTC), the data goes back to the same generated sample. `/demo/status` says how long is left |
 | Money | None. The payment provider is a pretend one (golaravel's test driver) and nothing is charged or paid. Payouts use the same test driver |
-| Sign-ups | "Try a sign-up" is capped at 50 per hour. After that the form says the demo is full until the next reset |
+| Sign-ups | "Try a sign-up" is capped at 50 per hour, and at 5 per hour from one address. Past either cap the form says so, and when it resets |
 | Abuse limits | Per IP: 300 requests a minute, of which 40 may be writes. Bodies are capped at 1 MB |
-| Mail | None. Nothing leaves the server |
+| Mail | None. Nothing leaves the server: no mail, and "Verify domain" makes no DNS lookup |
+| Uploads | Brand images go to a temporary folder that is wiped at the hourly reset |
 | Search engines | `X-Robots-Tag: noindex` on everything |
 
 ## Running it locally
