@@ -915,3 +915,12 @@ func TestAgreementAcceptDialogSaysWhereTheTextIs(t *testing.T) {
 		t.Fatalf("accept dialog: %q", d)
 	}
 }
+
+// The transfer dialog is the same for a direct customer, who has no
+// current partner to tell.
+func TestTransferAcceptDialogFitsADirectCustomer(t *testing.T) {
+	a := newPartnerApp(t)
+	if d := a.actionModal(t, "app", "accept_transfer"); strings.Contains(d, "current partner") || !strings.Contains(d, "next renewal") {
+		t.Fatalf("accept transfer dialog: %q", d)
+	}
+}

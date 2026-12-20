@@ -419,7 +419,7 @@ func customerTransferActions(m *partners.Manager, o CustomerOptions) []*tables.T
 				return r.Kind == "transfer" && r.State == transferStates[partners.TransferRequested]
 			}).
 			RequiresConfirmation().ModalHeading("Change partner").
-			ModalDescription("You move to this partner at your next renewal. Your current partner is told.").
+			ModalDescription("You move to this partner at your next renewal.").
 			Handle(func(ctx context.Context, r *PartnerLinkRow, _ map[string]any) error {
 				t, err := tenantOf(ctx)
 				if err != nil {
