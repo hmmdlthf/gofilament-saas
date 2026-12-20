@@ -1030,3 +1030,39 @@ func TestVerifyDomainLooksNothingUp(t *testing.T) {
 		t.Fatalf("after verify: %+v %v", p, err)
 	}
 }
+
+// A tick of the live loop that panics is logged and the loop goes on: a
+// panicking payout sync doesn't stop the loop, and a panicking build keeps
+// the old App and lets the next reset run.
+func TestLiveLoopSurvivesPanics(t *testing.T) {
+	good := mustBuild(t)
+	builds := 0
+	l := &Live{syncEvery: 2 * time.Millisecond, build: func(time.Time) (*App, error) {
+		builds++
+		if builds == 1 {
+			panic("build blew up")
+		}
+		return good, nil
+	}}
+	broken := &App{} // nil Payments: SyncPayouts panics
+	l.app.Store(broken)
+	run, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.loop(run); close(done) }()
+	time.Sleep(30 * time.Millisecond) // several panicking syncs
+	stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop did not stop")
+	}
+
+	l.resetTick(seedNow)
+	if l.app.Load() != broken {
+		t.Fatal("a panicking build replaced the App")
+	}
+	l.resetTick(seedNow)
+	if l.app.Load() != good {
+		t.Fatal("the reset after a panic did not run")
+	}
+}

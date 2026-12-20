@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -66,7 +67,8 @@ func (l *Live) Reset(now time.Time) error {
 }
 
 // loop resets the data every hour and syncs payout statuses on the
-// current App every syncEvery, until ctx ends.
+// current App every syncEvery, until ctx ends. A tick that panics is
+// logged and the loop goes on.
 func (l *Live) loop(ctx context.Context) {
 	syncs := time.NewTicker(l.syncEvery)
 	defer syncs.Stop()
@@ -77,17 +79,36 @@ func (l *Live) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-syncs.C:
-			if _, err := l.app.Load().Payments.SyncPayouts(ctx, 100); err != nil && ctx.Err() == nil {
-				log.Printf("demo payout sync failed: %v", err)
-			}
+			l.syncTick(ctx)
 		case <-reset.C:
-			if err := l.Reset(time.Now()); err != nil {
-				log.Printf("demo reset failed, keeping the old data: %v", err)
-			} else {
-				log.Printf("demo reset")
-			}
+			l.resetTick(time.Now())
 			reset.Reset(time.Until(nextReset(time.Now())))
 		}
+	}
+}
+
+// syncTick asks the payment driver for the status of payouts on their way.
+func (l *Live) syncTick(ctx context.Context) {
+	defer recoverTick("payout sync")
+	if _, err := l.app.Load().Payments.SyncPayouts(ctx, 100); err != nil && ctx.Err() == nil {
+		log.Printf("demo payout sync failed: %v", err)
+	}
+}
+
+// resetTick is the hourly reset.
+func (l *Live) resetTick(now time.Time) {
+	defer recoverTick("reset")
+	if err := l.Reset(now); err != nil {
+		log.Printf("demo reset failed, keeping the old data: %v", err)
+	} else {
+		log.Printf("demo reset")
+	}
+}
+
+// recoverTick logs a tick's panic so the loop goes on.
+func recoverTick(what string) {
+	if r := recover(); r != nil {
+		log.Printf("demo %s panicked, going on: %v\n%s", what, r, debug.Stack())
 	}
 }
 
