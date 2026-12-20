@@ -43,12 +43,10 @@ func post(app *App, path string, body any) (int, string) {
 	return rec.Code, rec.Body.String()
 }
 
+// get GETs a path as a seat, with no tenant header, as the app does.
 func get(app *App, path string, s Seat) (int, string) {
 	req := httptest.NewRequest("GET", path, nil)
 	req.Header.Set("Authorization", "Bearer demo-"+s.Key)
-	if s.Tenant != "" {
-		req.Header.Set("X-Tenant-ID", s.Tenant)
-	}
 	rec := serve(app, req)
 	return rec.Code, rec.Body.String()
 }
@@ -87,25 +85,73 @@ func TestSandboxHeaders(t *testing.T) {
 	}
 }
 
-// A tenant the seat does not own is ignored, not honoured: the panel falls
-// back to no active tenant.
+// A tenant the seat does not own is ignored, not honoured: the panel stays
+// on the seat's own tenant and shows none of the other one's data.
 func TestSeatCannotUseAnotherTenant(t *testing.T) {
 	app := mustBuild(t)
-	tenantFor := func(header string) string {
-		req := httptest.NewRequest("GET", "/app/api/schema", nil)
+	as := func(header, path string) (string, string) {
+		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("Authorization", "Bearer demo-owner")
 		req.Header.Set("X-Tenant-ID", header)
+		rec := serve(app, req)
 		var out struct {
 			Active string `json:"active_tenant"`
 		}
-		_ = json.Unmarshal(serve(app, req).Body.Bytes(), &out)
-		return out.Active
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Active, rec.Body.String()
 	}
-	if got := tenantFor("northwind"); got != "northwind" {
+	if got, _ := as("northwind", "/app/api/schema"); got != "northwind" {
 		t.Fatalf("own tenant: active_tenant = %q", got)
 	}
-	if got := tenantFor("bluebird"); got != "" {
+	if got, _ := as("bluebird", "/app/api/schema"); got != "northwind" {
 		t.Fatalf("another seat's tenant: active_tenant = %q", got)
+	}
+	// bluebird is on Team, northwind on Starter
+	if _, body := as("bluebird", "/app/api/resources/billing"); !strings.Contains(body, "Starter") || strings.Contains(body, "Team") {
+		t.Fatalf("owner asking for bluebird's billing: %.300s", body)
+	}
+}
+
+// The Flutter app sends no tenant header until the user switches tenant,
+// and offers a switch only with two tenants or more. So each tenant seat
+// signs in, asks for its tenants, and gets its own data without a header.
+func TestTenantSeatsFindTheirTenantWithoutAHeader(t *testing.T) {
+	app := mustBuild(t)
+	data := map[string]struct{ path, want string }{
+		"owner":       {"/app/api/resources/billing", "Starter"},
+		"client":      {"/app/api/resources/billing", "Team"},
+		"agent":       {"/agent/api/resources/referral-codes", "ari-podcast"},
+		"reseller":    {"/reseller/api/resources/partner-customers", "Bluebird Studio"},
+		"distributor": {"/distributor/api/resources/my-resellers", "Pinecone Resellers"},
+	}
+	for _, s := range Seats {
+		if s.Tenant == "" {
+			continue
+		}
+		token := appTenant(t, app, s)
+		d := data[s.Key]
+		req := httptest.NewRequest("GET", d.path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		if rec := serve(app, req); rec.Code != 200 || !strings.Contains(rec.Body.String(), d.want) {
+			t.Errorf("%s %s = %d %.300s, want %q", s.Key, d.path, rec.Code, rec.Body.String(), d.want)
+		}
+	}
+	// Ari's dashboard: his stats and his referral links
+	_, body := get(app, "/agent/api/widgets", seatByKey("agent"))
+	var w struct {
+		Widgets []struct {
+			ID    string            `json:"id"`
+			Stats []map[string]any  `json:"stats"`
+			Items []json.RawMessage `json:"items"`
+		} `json:"widgets"`
+	}
+	_ = json.Unmarshal([]byte(body), &w)
+	got := map[string]int{}
+	for _, x := range w.Widgets {
+		got[x.ID] = len(x.Stats) + len(x.Items)
+	}
+	if got["partner-stats"] == 0 || got["partner-share"] < 2 {
+		t.Fatalf("Ari's dashboard without a tenant header: %v", got)
 	}
 }
 

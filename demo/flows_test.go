@@ -18,9 +18,11 @@ import (
 )
 
 // The flows of the spec, driven through the panels' HTTP API as the
-// Flutter admin drives them: as a seat, with its token and tenant.
+// Flutter admin drives them: as a seat, with its token and no tenant
+// header (the app sends one only once the user switches tenant), so the
+// panel must find the seat's tenant itself.
 
-// call sends a JSON request as a seat.
+// call sends a JSON request as a seat, as the app does.
 func call(app *App, s Seat, method, path string, body any) (int, string) {
 	var r *strings.Reader
 	if body != nil {
@@ -33,11 +35,38 @@ func call(app *App, s Seat, method, path string, body any) (int, string) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer demo-"+s.Key)
 	req.Header.Set("User-Agent", "DemoFlows/1")
-	if s.Tenant != "" {
-		req.Header.Set("X-Tenant-ID", s.Tenant)
-	}
 	rec := serve(app, req)
 	return rec.Code, rec.Body.String()
+}
+
+// appTenant signs a seat in and asks its panel for its tenants, as the app
+// does on start; the seat's own tenant must be the one listed and the
+// active one. It returns the token the app goes on with.
+func appTenant(t *testing.T, app *App, s Seat) string {
+	t.Helper()
+	code, body := post(app, "/"+s.Panel+"/api/login", map[string]string{"email": s.Email, "password": demoPassword})
+	var login struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(body), &login); code != 200 || err != nil || login.Token == "" {
+		t.Fatalf("%s: login = %d %s", s.Key, code, body)
+	}
+	req := httptest.NewRequest("GET", "/"+s.Panel+"/api/tenants", nil)
+	req.Header.Set("Authorization", "Bearer "+login.Token)
+	rec := serve(app, req)
+	var out struct {
+		Active  string `json:"active_tenant"`
+		Tenants []struct {
+			Key string `json:"key"`
+		} `json:"tenants"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); rec.Code != 200 || err != nil {
+		t.Fatalf("%s: tenants = %d %s", s.Key, rec.Code, rec.Body.String())
+	}
+	if len(out.Tenants) != 1 || out.Tenants[0].Key != s.Tenant || out.Active != s.Tenant {
+		t.Fatalf("%s: tenants %s, want only and active %q", s.Key, rec.Body.String(), s.Tenant)
+	}
+	return login.Token
 }
 
 // must is call that fails the test on anything but a 2xx.
@@ -140,6 +169,7 @@ func flowUpgradeAndPay(t *testing.T, app *App) {
 	t.Helper()
 	ctx := context.Background()
 	owner := seatByKey("owner")
+	appTenant(t, app, owner)
 	subs := rows(t, must(t, app, owner, "GET", "/app/api/resources/billing", nil))
 	if len(subs) != 1 || field(subs[0], "plan_name") != "Starter" {
 		t.Fatalf("northwind's subscription: %+v", subs)
@@ -257,6 +287,7 @@ func flowResellerOrders(t *testing.T, app *App) {
 	ctx := context.Background()
 	reseller := seatByKey("reseller")
 	rae := partnerByEmail(t, app, "rae@stackshop.test")
+	appTenant(t, app, reseller)
 	must(t, app, reseller, "POST", "/reseller/api/resources/partner-customers",
 		map[string]any{"name": "Quartz Kiln Co", "email": "it@quartz-kiln.test", "country": "GB", "currency": "USD"})
 	tenant := ""
@@ -380,19 +411,27 @@ func flowDelegatedAccess(t *testing.T, app *App) {
 	as := func(tenant, path string) (int, string) {
 		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("X-Delegation-Token", token)
-		req.Header.Set("X-Tenant-ID", tenant)
+		if tenant != "" {
+			req.Header.Set("X-Tenant-ID", tenant)
+		}
 		rec := serve(app, req)
 		return rec.Code, rec.Body.String()
 	}
-	code, body := as("bluebird", "/app/api/schema")
-	var schema struct {
-		Active string `json:"active_tenant"`
+	// with the tenant named, and without (as the app sends it)
+	for _, tenant := range []string{"bluebird", ""} {
+		code, body := as(tenant, "/app/api/schema")
+		var schema struct {
+			Active string `json:"active_tenant"`
+		}
+		_ = json.Unmarshal([]byte(body), &schema)
+		if code != 200 || schema.Active != "bluebird" {
+			t.Fatalf("delegate in bluebird (header %q): %d %.300s", tenant, code, body)
+		}
+		if code, body := as(tenant, "/app/api/tenants"); code != 200 || !strings.Contains(body, `"key":"bluebird"`) {
+			t.Fatalf("delegate's tenants (header %q): %d %.300s", tenant, code, body)
+		}
 	}
-	_ = json.Unmarshal([]byte(body), &schema)
-	if code != 200 || schema.Active != "bluebird" {
-		t.Fatalf("delegate in bluebird: %d %.300s", code, body)
-	}
-	if code, body := as("bluebird", "/app/api/resources/billing"); code != 200 || !strings.Contains(body, "Team") {
+	if code, body := as("", "/app/api/resources/billing"); code != 200 || !strings.Contains(body, "Team") {
 		t.Fatalf("delegate reads bluebird's billing: %d %.300s", code, body)
 	}
 	// the token is for bluebird only: another tenant is refused
@@ -412,6 +451,7 @@ func flowAgreementClickwrap(t *testing.T, app *App) {
 	ctx := context.Background()
 	agent := seatByKey("agent")
 	ari := partnerByEmail(t, app, "ari@agents.test")
+	appTenant(t, app, agent)
 	before, _ := app.Partners.Acceptances(ctx, ari.ID)
 	must(t, app, seatByKey("platform"), "POST", "/platform/api/resources/partner-agreements", map[string]any{
 		"kind": "agent", "key": partners.AgreementKeyPartner, "title": "Cloudly agent agreement (2027)", "required": true,
@@ -450,6 +490,22 @@ func flowAgreementClickwrap(t *testing.T, app *App) {
 
 func TestFlowAgreementClickwrap(t *testing.T) { flowAgreementClickwrap(t, mustBuild(t)) }
 
+// flowDistributorResellers: Dan opens his panel and finds his reseller.
+func flowDistributorResellers(t *testing.T, app *App) {
+	t.Helper()
+	dan := seatByKey("distributor")
+	appTenant(t, app, dan)
+	names := []string{}
+	for _, r := range rows(t, must(t, app, dan, "GET", "/distributor/api/resources/my-resellers", nil)) {
+		names = append(names, field(r, "name"))
+	}
+	if len(names) != 1 || names[0] != "Pinecone Resellers" {
+		t.Fatalf("Dan's resellers: %v", names)
+	}
+}
+
+func TestFlowDistributorResellers(t *testing.T) { flowDistributorResellers(t, mustBuild(t)) }
+
 // Every flow on one App, as visitors would share it until the reset; then
 // every seat still signs in and opens its dashboard.
 func TestSeatsStillWorkAfterEveryFlow(t *testing.T) {
@@ -462,13 +518,18 @@ func TestSeatsStillWorkAfterEveryFlow(t *testing.T) {
 	flowTransferAccept(t, app)
 	flowDelegatedAccess(t, app)
 	flowAgreementClickwrap(t, app)
+	flowDistributorResellers(t, app)
 	seatsWork(t, app)
 }
 
-// seatsWork: every seat signs in and gets its schema and dashboard widgets.
+// seatsWork: every seat signs in, finds its tenant, and gets its schema
+// and dashboard widgets.
 func seatsWork(t *testing.T, app *App) {
 	t.Helper()
 	for _, s := range Seats {
+		if s.Tenant != "" {
+			appTenant(t, app, s)
+		}
 		code, body := post(app, "/"+s.Panel+"/api/login", map[string]string{"email": s.Email, "password": demoPassword})
 		if code != 200 || !strings.Contains(body, "demo-"+s.Key) {
 			t.Errorf("%s: login = %d %s", s.Key, code, body)

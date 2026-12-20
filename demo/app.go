@@ -126,7 +126,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 		p := filament.NewPanel(id).Path("/" + id).BrandName(brand).Login().
 			AuthValidator(seatAuth(id)).TokenValidator(seatToken(id))
 		if tenancy {
-			p.Tenancy(seatTenants())
+			p.Tenancy(seatTenants(id))
 		}
 		if flutter != nil {
 			p.FlutterFS(flutter)

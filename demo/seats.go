@@ -69,18 +69,25 @@ func seatToken(panel string) filament.TokenValidatorFunc {
 	}
 }
 
-// seatTenants lets a seat use its own tenant and no other.
-func seatTenants() *filament.TenantConfig {
-	return &filament.TenantConfig{CanAccessTenant: func(ctx *filament.Context, key string) bool {
+// seatTenants gives a seat its own tenant and no other. The loader lists
+// it (GET <panel>/api/tenants) and makes it the active one when the
+// request names none, as the Flutter app's requests don't: it sends a
+// tenant header only after a switch, and offers no switch with one tenant.
+// A delegate (signed in with a delegation) has the grant's tenant.
+func seatTenants(panel string) *filament.TenantConfig {
+	return &filament.TenantConfig{TenantLoader: func(ctx *filament.Context) ([]filament.Tenant, error) {
+		if d := filament.DelegationOf(ctx); d != nil {
+			return []filament.Tenant{&filament.TenantItem{Key: d.TenantID, Name: d.TenantName}}, nil
+		}
 		u := ctx.User()
 		if u == nil {
-			return false
+			return nil, nil
 		}
 		for _, s := range Seats {
-			if s.Email == u.GetAuthIdentifier() {
-				return s.Tenant != "" && s.Tenant == key
+			if s.Panel == panel && s.Tenant != "" && s.Email == u.GetAuthIdentifier() {
+				return []filament.Tenant{&filament.TenantItem{Key: s.Tenant}}, nil
 			}
 		}
-		return false
+		return nil, nil
 	}}
 }
