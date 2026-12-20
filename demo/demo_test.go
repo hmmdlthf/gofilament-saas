@@ -1014,3 +1014,19 @@ func TestTrySignupCapPerAddress(t *testing.T) {
 		t.Fatalf("another address = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// "Verify domain" asks no DNS server: the demo says domains can't be
+// verified here.
+func TestVerifyDomainLooksNothingUp(t *testing.T) {
+	app := mustBuild(t)
+	rae, seat := partnerByEmail(t, app, "rae@stackshop.test"), seatByKey("reseller")
+	must(t, app, seat, "PUT", "/reseller/api/resources/partner-brand/"+rae.ID,
+		map[string]any{"name": "StackShop", "domain": "billing.stackshop.invalid"})
+	code, body := call(app, seat, "POST", "/reseller/api/resources/partner-brand/"+rae.ID+"/actions/verify", nil)
+	if code == 200 || !strings.Contains(body, "Domains can't be verified in the demo.") {
+		t.Fatalf("verify = %d %s", code, body)
+	}
+	if p, err := app.Partners.Partner(context.Background(), rae.ID); err != nil || !p.Brand.DomainVerifiedAt.IsZero() {
+		t.Fatalf("after verify: %+v %v", p, err)
+	}
+}

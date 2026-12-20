@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"os"
@@ -30,6 +31,9 @@ const brand = "Cloudly"
 // testGatewaySecret signs the test gateway's notifications; the sign-up
 // flow sends its own "card saved" notification with it.
 const testGatewaySecret = "demo"
+
+// errNoDNS is what "Verify domain" answers: the demo looks nothing up.
+var errNoDNS = errors.New("Domains can't be verified in the demo.")
 
 // App is one generation of the demo: its managers and the handler over
 // them. The hourly reset builds a new one.
@@ -132,6 +136,8 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	pm, err := partners.New(partners.Options{Store: partners.NewMemoryStore(),
 		Config:  partners.Config{Agents: true, Resellers: true, Distributors: true},
 		LinkKey: []byte("demo-partner-links"), BrandDisk: brandDisk, Billing: billing, Ledger: ledger.New(ledger.Options{Now: clk.Now}), Events: ev, BaseURL: baseURL, Now: clk.Now,
+		// the demo sends nothing outward: no DNS lookups for "Verify domain"
+		LookupTXT:       func(context.Context, string) ([]string, error) { return nil, errNoDNS },
 		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return partnerTenant(p), nil },
 		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
 			return names.customer(c.Name), nil
