@@ -125,15 +125,7 @@ func (s *seeder) onboard() error {
 		partners.StepBilling); err != nil {
 		return err
 	}
-	// Rae's payout account waits for onboarding at the (test) gateway
-	acct, err := s.a.Payments.CreatePayoutAccount(payment.ForPlatform(ctx), "test", payment.PayoutAccountRequest{
-		Recipient: payment.Recipient{OwnerType: "partner", OwnerID: s.rae.ID, Name: s.rae.Name, Email: s.rae.Email,
-			Country: s.rae.Country, Currency: "USD"},
-		Data: map[string]string{payment.TestScenarioKey: payment.TestScenarioOnboarding}})
-	if err != nil {
-		return err
-	}
-	if s.rae, err = m.SetPayoutAccount(ctx, s.rae.ID, acct.ID, s.rae.Email); err != nil {
+	if s.rae, err = s.payoutAccount(s.rae); err != nil {
 		return err
 	}
 
@@ -143,7 +135,18 @@ func (s *seeder) onboard() error {
 		partners.StepBilling); err != nil {
 		return err
 	}
-	s.dan, err = s.payoutAccount(s.dan)
+	// Dan's payout account waits for onboarding at the (test) gateway: his
+	// panel shows "Finish setting up" and "Finish at the gateway". (Rae
+	// bills her customers herself, so her panel has no payout account
+	// screen.)
+	acct, err := s.a.Payments.CreatePayoutAccount(payment.ForPlatform(ctx), "test", payment.PayoutAccountRequest{
+		Recipient: payment.Recipient{OwnerType: "partner", OwnerID: s.dan.ID, Name: s.dan.Name, Email: s.dan.Email,
+			Country: s.dan.Country, Currency: "USD"},
+		Data: map[string]string{payment.TestScenarioKey: payment.TestScenarioOnboarding}})
+	if err != nil {
+		return err
+	}
+	s.dan, err = m.SetPayoutAccount(ctx, s.dan.ID, acct.ID, s.dan.Email)
 	return err
 }
 

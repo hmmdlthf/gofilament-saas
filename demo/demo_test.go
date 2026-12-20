@@ -358,14 +358,15 @@ func TestSeedShape(t *testing.T) {
 		t.Errorf("rae grants on bluebird %d", len(grants))
 	}
 
-	// payout accounts on the test driver; Rae's waits for onboarding
+	// payout accounts on the test driver; Dan's waits for onboarding (Rae
+	// bills her customers, so her panel has no payout account screen)
 	for _, p := range []*partners.Partner{ari, rae, dan, sub} {
 		acct, err := m.PayoutAccountOf(ctx, p.ID)
 		if err != nil || acct.Driver != "test" {
 			t.Errorf("%s payout account %+v %v", p.Email, acct, err)
 			continue
 		}
-		if want := p.ID == rae.ID; want != (acct.Status == payment.AccountOnboarding) {
+		if want := p.ID == dan.ID; want != (acct.Status == payment.AccountOnboarding) {
 			t.Errorf("%s payout account %s", p.Email, acct.Status)
 		}
 	}
@@ -695,29 +696,29 @@ func TestTrySignupNeedsCSRFToken(t *testing.T) {
 func TestOnboardVerifiesTheAccount(t *testing.T) {
 	app := mustBuild(t)
 	ctx := context.Background()
-	rae := partnerByEmail(t, app, "rae@stackshop.test")
-	acct, err := app.Partners.PayoutAccountOf(ctx, rae.ID)
+	dan := partnerByEmail(t, app, "dan@widewave.test")
+	acct, err := app.Partners.PayoutAccountOf(ctx, dan.ID)
 	if err != nil || acct.Status != payment.AccountOnboarding {
 		t.Fatalf("before: %+v %v", acct, err)
 	}
-	if rec := serve(app, httptest.NewRequest("GET", "/demo/onboard?partner="+rae.ID+"&return=/reseller/", nil)); rec.Code != 200 ||
+	if rec := serve(app, httptest.NewRequest("GET", "/demo/onboard?partner="+dan.ID+"&return=/distributor/", nil)); rec.Code != 200 ||
 		!strings.Contains(rec.Body.String(), "Complete setup") {
 		t.Fatalf("onboard page = %d %s", rec.Code, rec.Body.String())
 	}
-	rec := formPost(app, "/demo/onboard", url.Values{"partner": {rae.ID}, "return": {"/reseller/"}})
-	if rec.Code != 303 || rec.Header().Get("Location") != "/reseller/" {
+	rec := formPost(app, "/demo/onboard", url.Values{"partner": {dan.ID}, "return": {"/distributor/"}})
+	if rec.Code != 303 || rec.Header().Get("Location") != "/distributor/" {
 		t.Fatalf("redirect = %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if acct, err = app.Partners.PayoutAccountOf(ctx, rae.ID); err != nil || acct.Status == payment.AccountOnboarding {
+	if acct, err = app.Partners.PayoutAccountOf(ctx, dan.ID); err != nil || acct.Status == payment.AccountOnboarding {
 		t.Fatalf("after: %+v %v", acct, err)
 	}
 }
 
 func TestOnboardOnlyFollowsLocalReturns(t *testing.T) {
 	app := mustBuild(t)
-	rae := partnerByEmail(t, app, "rae@stackshop.test")
+	dan := partnerByEmail(t, app, "dan@widewave.test")
 	for _, ret := range []string{"https://evil.test/", "//evil.test/", "/\\evil.test", "/\t/evil.test", "/\n/evil.test", "/\x7f/evil.test", "javascript:alert(1)", "", "reseller"} {
-		rec := formPost(app, "/demo/onboard", url.Values{"partner": {rae.ID}, "return": {ret}})
+		rec := formPost(app, "/demo/onboard", url.Values{"partner": {dan.ID}, "return": {ret}})
 		if rec.Code != 303 || rec.Header().Get("Location") != "/" {
 			t.Errorf("return %q -> %d %q", ret, rec.Code, rec.Header().Get("Location"))
 		}
@@ -758,11 +759,20 @@ func TestStatusEndpoint(t *testing.T) {
 func TestPanelOnboardingGoesThroughTheStandIn(t *testing.T) {
 	app := mustBuild(t)
 	ctx := context.Background()
-	rae := partnerByEmail(t, app, "rae@stackshop.test")
-	// the link the reseller panel shows ("Finish at the gateway")
-	link, err := app.Partners.PayoutOnboardingLink(ctx, rae.ID, "")
-	if err != nil {
-		t.Fatal(err)
+	dan, seat := partnerByEmail(t, app, "dan@widewave.test"), seatByKey("distributor")
+	account := func() map[string]any {
+		t.Helper()
+		list := rows(t, must(t, app, seat, "GET", "/distributor/api/resources/partner-payout-account", nil))
+		if len(list) != 1 {
+			t.Fatalf("Dan's payout account screen: %+v", list)
+		}
+		return list[0]
+	}
+	// the row Dan's panel shows, with "Finish at the gateway"
+	row := account()
+	link := field(row, "onboard_link")
+	if field(row, "state") != "Finish setting up" || link == "" {
+		t.Fatalf("Dan's payout account: %+v", row)
 	}
 	u, err := url.Parse(link)
 	if err != nil {
@@ -789,9 +799,13 @@ func TestPanelOnboardingGoesThroughTheStandIn(t *testing.T) {
 	if done.Code != 303 {
 		t.Fatalf("marked return = %d %s", done.Code, done.Body.String())
 	}
-	acct, err := app.Partners.PayoutAccountOf(ctx, rae.ID)
+	acct, err := app.Partners.PayoutAccountOf(ctx, dan.ID)
 	if err != nil || acct.Status == payment.AccountOnboarding {
 		t.Fatalf("after: %+v %v", acct, err)
+	}
+	// and the panel, refreshed on return, shows it set up
+	if row = account(); field(row, "state") == "Finish setting up" || field(row, "onboard_link") != "" {
+		t.Fatalf("Dan's payout account after: %+v", row)
 	}
 }
 
