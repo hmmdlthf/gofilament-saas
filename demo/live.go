@@ -113,7 +113,10 @@ func recoverTick(what string) {
 }
 
 func main() {
-	flutter, _ := flutterBuild() // nil FS when not built
+	flutter, built := flutterBuild() // nil FS when not built
+	if !built {
+		log.Printf("no Flutter build embedded: serving panels without the Flutter app")
+	}
 	live, err := NewLive(func(t time.Time) (*App, error) { return Build(t, flutter) })
 	if err != nil {
 		log.Fatal(err)

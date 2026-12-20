@@ -76,8 +76,8 @@ The module path is `github.com/golaravel/gofilament-saas`, served from this repo
 require github.com/golaravel/gofilament-saas v0.11.0
 
 replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.11.0
-replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.68.0
-replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.33.0
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.90.0
+replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.43.0
 ```
 
 ## Status

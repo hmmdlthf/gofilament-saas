@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -80,8 +81,10 @@ func (a *App) routes(r *router.Router) {
 	r.GET("/demo/onboard", csrf, a.onboardPage)
 	r.POST("/demo/onboard", csrf, a.onboard)
 	r.GET("/demo/status", func(c *gcontext.Context) error {
+		now := a.clock.Now()
 		return c.JSON(http.StatusOK, map[string]any{
-			"next_reset_minutes":  int(nextReset(a.clock.Now()).Sub(a.clock.Now()).Minutes()) + 1,
+			// whole minutes left, rounded up: 1 to 60
+			"next_reset_minutes":  int(math.Ceil(nextReset(now).Sub(now).Minutes())),
 			"reset_every_minutes": int(resetEvery.Minutes()),
 		})
 	})

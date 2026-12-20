@@ -1066,3 +1066,21 @@ func TestLiveLoopSurvivesPanics(t *testing.T) {
 		t.Fatal("the reset after a panic did not run")
 	}
 }
+
+// The countdown is whole minutes rounded up, at most 60: 60 on the hour,
+// 45 at 9:15:03, 1 a second before the reset.
+func TestStatusCountdown(t *testing.T) {
+	app := mustBuild(t)
+	for at, want := range map[time.Time]int{
+		time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC):  60,
+		time.Date(2026, 12, 20, 9, 15, 3, 0, time.UTC):  45,
+		time.Date(2026, 12, 20, 9, 59, 59, 0, time.UTC): 1,
+	} {
+		app.clock.set(at)
+		rec := serve(app, httptest.NewRequest("GET", "/demo/status", nil))
+		var got map[string]int
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got["next_reset_minutes"] != want {
+			t.Errorf("at %s: %s, want %d minutes", at.Format("15:04:05"), rec.Body.String(), want)
+		}
+	}
+}
