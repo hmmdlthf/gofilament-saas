@@ -792,3 +792,75 @@ func TestBrandLogoUpload(t *testing.T) {
 		t.Fatalf("address: %+v", b)
 	}
 }
+
+// widgetsJSON is a panel's dashboard widgets as a tenant sees them.
+func (a *partnerApp) widgetsJSON(t *testing.T, panel, tenant string) []map[string]any {
+	t.Helper()
+	req := httptest.NewRequest("GET", "http://example.com/"+panel+"/api/widgets", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant-ID", tenant)
+	rec := httptest.NewRecorder()
+	a.app.ServeHTTP(rec, req)
+	var out struct {
+		Widgets []map[string]any `json:"widgets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("widgets: %v %s", err, rec.Body.String())
+	}
+	return out.Widgets
+}
+
+// progressItems are the items of a panel's "Next tier" widget.
+func (a *partnerApp) progressItems(t *testing.T, panel, tenant string) []map[string]any {
+	t.Helper()
+	for _, w := range a.widgetsJSON(t, panel, tenant) {
+		if w["type"] == "progress" && w["heading"] == "Next tier" {
+			items, _ := w["items"].([]any)
+			out := make([]map[string]any, 0, len(items))
+			for _, it := range items {
+				out = append(out, it.(map[string]any))
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+// "Next tier" shows money in major units with the currency, as its
+// subtitle does, not the minor units (cents) the criteria are kept in.
+func TestNextTierShowsMoneyInMajorUnits(t *testing.T) {
+	a := newPartnerApp(t)
+	ctx := context.Background()
+	for _, tier := range []*partners.Tier{
+		{Kind: partners.Agent, Key: "bronze", Name: "Bronze", Rank: 1, CommissionRate: 1000},
+		{Kind: partners.Agent, Key: "gold", Name: "Gold", Rank: 2, CommissionRate: 2500, Criteria: []partners.Criterion{
+			{Metric: partners.Revenue12M, Min: 100000, Currency: "USD"}, {Metric: partners.ActiveCustomers, Min: 5}}},
+	} {
+		if _, err := a.m.SaveTier(ctx, tier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.m.UpdateSettings(ctx, func(s *partners.Settings) error {
+		s.Join = map[partners.Kind]partners.JoinMode{partners.Agent: partners.JoinOpen}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := a.m.Apply(ctx, partners.Application{Kind: partners.Agent, Name: "Agency", Email: "me@agency.test", Country: "US"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = a.m.Approve(ctx, p.ID, partners.ApproveRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	items := a.progressItems(t, "partner", p.TenantID)
+	if len(items) != 2 {
+		t.Fatalf("progress items %+v", items)
+	}
+	if rev := items[0]; rev["max"] != 1000.0 || rev["unit"] != "USD" || rev["subtitle"] != "USD 0.00 of USD 1,000.00" {
+		t.Errorf("revenue line %+v", rev)
+	}
+	if n := items[1]; n["max"] != 5.0 || n["unit"] != nil {
+		t.Errorf("customers line %+v", n)
+	}
+}
