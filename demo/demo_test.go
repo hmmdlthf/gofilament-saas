@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -413,25 +413,56 @@ func TestTokenSurvivesReset(t *testing.T) {
 	}
 }
 
+// A request that is in flight when Reset swaps the App finishes on the App
+// it began on; the next request is served by the new one.
 func TestResetDuringRequest(t *testing.T) {
-	l := mustLive(t)
-	var wg sync.WaitGroup
-	codes := make([]int, 20)
-	for i := range codes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			codes[i] = liveGet(l, "/agent/api/schema", "demo-agent")
-		}()
+	started, release := make(chan struct{}), make(chan struct{})
+	builds := 0
+	l, err := NewLive(func(now time.Time) (*App, error) {
+		a, err := Build(now, nil)
+		if err != nil {
+			return nil, err
+		}
+		builds++
+		gen, real := builds, a.Handler
+		a.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if gen == 1 {
+				close(started)
+				<-release // held until the swap is done
+			}
+			w.Header().Set("X-Gen", strconv.Itoa(gen))
+			real.ServeHTTP(w, r)
+		})
+		return a, nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	inflight := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest("GET", "/agent/api/schema", nil)
+		req.Header.Set("Authorization", "Bearer demo-agent")
+		req.RemoteAddr = "198.51.100.4:5000"
+		rec := httptest.NewRecorder()
+		l.ServeHTTP(rec, req)
+		inflight <- rec
+	}()
+	<-started
 	if err := l.Reset(seedNow); err != nil {
 		t.Fatal(err)
 	}
-	wg.Wait()
-	for i, c := range codes {
-		if c != 200 {
-			t.Errorf("request %d = %d", i, c)
-		}
+	close(release)
+	rec := <-inflight
+	if rec.Code != 200 || rec.Header().Get("X-Gen") != "1" {
+		t.Fatalf("in-flight request = %d, served by gen %q; want 200 by gen 1", rec.Code, rec.Header().Get("X-Gen"))
+	}
+	req := httptest.NewRequest("GET", "/agent/api/schema", nil)
+	req.Header.Set("Authorization", "Bearer demo-agent")
+	req.RemoteAddr = "198.51.100.4:5000"
+	after := httptest.NewRecorder()
+	l.ServeHTTP(after, req)
+	if after.Code != 200 || after.Header().Get("X-Gen") != "2" {
+		t.Fatalf("request after reset = %d, gen %q; want 200 by gen 2", after.Code, after.Header().Get("X-Gen"))
 	}
 }
 
