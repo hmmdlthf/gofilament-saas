@@ -103,8 +103,10 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Customers come back to their panel after saving a card or paying.
 	billing, err := saas.New(saas.Options{Store: saas.NewMemoryStore(), Payments: pay, Invoices: inv, IssuerID: iss.ID,
-		GatewayID: "test", Events: ev, Now: clk.Now, LinkKey: []byte("demo-billing-links"), BaseURL: baseURL})
+		GatewayID: "test", Events: ev, Now: clk.Now, LinkKey: []byte("demo-billing-links"), BaseURL: baseURL,
+		ReturnURL: func(*saas.Customer) string { return baseURL + "/app/" }})
 	if err != nil {
 		return nil, err
 	}

@@ -108,6 +108,13 @@ func local(link string) string {
 // the last page.
 func browse(t *testing.T, app *App, link string) string {
 	t.Helper()
+	page, _ := browseTo(t, app, link)
+	return page
+}
+
+// browseTo is browse that also returns where the browser ended up.
+func browseTo(t *testing.T, app *App, link string) (string, string) {
+	t.Helper()
 	path := local(link)
 	for range 10 {
 		rec := serve(app, httptest.NewRequest("GET", path, nil))
@@ -118,24 +125,25 @@ func browse(t *testing.T, app *App, link string) string {
 		if rec.Code != 200 {
 			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
 		}
-		return rec.Body.String()
+		return rec.Body.String(), path
 	}
 	t.Fatalf("too many redirects from %s", link)
-	return ""
+	return "", ""
 }
 
 var payButton = regexp.MustCompile(`<a class="btn pay" href="([^"]+)"`)
 
 // payOnTestPage opens a link that leads to the test gateway's checkout page
-// and presses its Pay button.
-func payOnTestPage(t *testing.T, app *App, link string) {
+// and presses its Pay button. It returns where the payer lands.
+func payOnTestPage(t *testing.T, app *App, link string) string {
 	t.Helper()
 	page := browse(t, app, link)
 	m := payButton.FindStringSubmatch(page)
 	if m == nil {
 		t.Fatalf("no Pay button on the test page: %s", page)
 	}
-	browse(t, app, html.UnescapeString(m[1]))
+	_, landed := browseTo(t, app, html.UnescapeString(m[1]))
+	return landed
 }
 
 func priceID(t *testing.T, app *App, plan string, interval saas.Interval) string {
@@ -198,7 +206,10 @@ func flowUpgradeAndPay(t *testing.T, app *App) {
 		t.Fatalf("prorated invoice %+v %v", inv, err)
 	}
 
-	payOnTestPage(t, app, field(open, "pay_link"))
+	// back in the customers' panel, not on the demo's start page
+	if landed := payOnTestPage(t, app, field(open, "pay_link")); !strings.HasPrefix(landed, "/app/") {
+		t.Fatalf("after paying the owner lands on %q", landed)
+	}
 
 	if inv, _ = app.Billing.Invoices().Invoice(invoice.ForPlatform(ctx), inv.ID); inv.Status != invoice.Paid {
 		t.Fatalf("after paying: invoice %s", inv.Status)
