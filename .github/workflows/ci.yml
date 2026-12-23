@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  # golaravel and gofilament are fetched from github.com/hmmdlthf (see go.mod's replace directives)
+  # golaravel and gofilament are fetched from github.com/hmmdlthf (see go.mod)
   GOPRIVATE: github.com/hmmdlthf/*
 
 jobs:

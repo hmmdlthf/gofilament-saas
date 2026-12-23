@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // Terms are a partner's own fixed rates (basis points): SetupRate on the

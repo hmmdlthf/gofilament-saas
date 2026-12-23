@@ -14,13 +14,25 @@ import (
 
 	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/saas"
-	"github.com/golaravel/golaravel/pkg/invoice"
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 func mustBuild(t *testing.T) *App {
 	t.Helper()
 	app, err := Build(time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+// mustBuildToday builds the demo at the real time, as the live one is.
+// Delegated access needs it: gofilament checks a delegation's expiry against
+// the wall clock, not the demo's.
+func mustBuildToday(t *testing.T) *App {
+	t.Helper()
+	app, err := Build(time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

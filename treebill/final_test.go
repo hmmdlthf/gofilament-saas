@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/treebill"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 func TestCreateAgreementRefusesStartBeforeTheIssuersMonth(t *testing.T) {

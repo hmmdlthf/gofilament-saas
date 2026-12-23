@@ -7,7 +7,7 @@ import (
 
 	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/saas"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 // priceCustomer is a partner-price reseller (Pro at $120, $300 setup, $80

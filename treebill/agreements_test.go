@@ -9,7 +9,7 @@ import (
 
 	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/treebill"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 func d(y int, m time.Month, day int) treebill.Date { return treebill.Date{Year: y, Month: m, Day: day} }

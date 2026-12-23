@@ -15,10 +15,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/golaravel/gofilament-saas/saas"
-	gcontext "github.com/golaravel/golaravel/pkg/context"
-	"github.com/golaravel/golaravel/pkg/middleware"
-	"github.com/golaravel/golaravel/pkg/payment"
-	"github.com/golaravel/golaravel/pkg/router"
+	gcontext "github.com/hmmdlthf/golaravel/pkg/context"
+	"github.com/hmmdlthf/golaravel/pkg/middleware"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/router"
 )
 
 // maxTrySignups caps "Try a sign-up" per App, so the form can't be used to

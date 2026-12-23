@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/partners"
-	"github.com/golaravel/golaravel/pkg/invoice"
-	"github.com/golaravel/golaravel/pkg/storage"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/storage"
 )
 
 const kindProof = "tree_proof"

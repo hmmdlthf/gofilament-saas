@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 // LineCost is the invoice line meta key holding what a line costs its

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/partners"
-	"github.com/golaravel/golaravel/pkg/events"
+	"github.com/hmmdlthf/golaravel/pkg/events"
 )
 
 func TestTierRateEditIsDated(t *testing.T) {

@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"sync"
 
-	gcontext "github.com/golaravel/golaravel/pkg/context"
-	"github.com/golaravel/golaravel/pkg/router"
-	"github.com/golaravel/golaravel/pkg/storage"
+	gcontext "github.com/hmmdlthf/golaravel/pkg/context"
+	"github.com/hmmdlthf/golaravel/pkg/router"
+	"github.com/hmmdlthf/golaravel/pkg/storage"
 )
 
 // Brand images that resellers and distributors upload (logo, dark logo,
