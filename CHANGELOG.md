@@ -5,6 +5,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- Packs of AI credits, sold by invoice: `Billing.SellCredits(meter)` with golaravel's `pkg/ai/credits`, and the tenants'
+  *Buy AI credits* screen, `panels.CreditPacks`. The credits are added once, when the invoice is paid.
 - Charts for the super admin dashboard, to add with `p.Widgets`: `panels.CollectedChart` (invoices paid each month, per
   currency), `panels.GrowthChart` (subscriptions started and lost each month) and `panels.PlansChart` (live
   subscriptions by plan).
@@ -15,7 +17,7 @@ All notable changes to **gofilament-saas** are documented here. The format follo
   instead of one "Partner program" group. An app that sets `AgentOptions.NavigationGroup` or its own
   `Panel.NavigationLayout` keeps its menu. `AgentMenu`, `ResellerMenu` and
   `DistributorMenu` return the groups, to add your own to. Add `Panel.CollapsibleNavigationGroups()` for groups that open and close.
-- Requires gofilament v1.95.0.
+- Requires a gofilament with `pkg/aicredits` and a golaravel with `pkg/ai/credits`.
 
 ## [v0.18.0] - 2026-12-23
 
