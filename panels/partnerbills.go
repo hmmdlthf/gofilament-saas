@@ -567,6 +567,7 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 		Resource(r.ResellerStatement).Resource(r.Payment).Resource(r.Earnings).Resource(r.Payouts).Resource(r.Account)
 	gs, gp := gettingStarted(m, o)
 	p.Widgets(gs, gp, r.Stats, r.Progress)
+	partnerMenu(p, o, DistributorMenu()...)
 	return r
 }
 
