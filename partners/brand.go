@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hmmdlthf/golaravel/pkg/customdomain"
 	"github.com/hmmdlthf/golaravel/pkg/storage"
 )
 
@@ -31,7 +32,21 @@ var (
 )
 
 // DomainRecord is the DNS TXT record name that verifies a partner domain.
-func DomainRecord(domain string) string { return "_gofilament-verify." + domain }
+func DomainRecord(domain string) string { return domainPrefix + "." + domain }
+
+const domainPrefix = "_gofilament-verify"
+
+// DomainRecords are the DNS records a partner creates for its custom domain:
+// the TXT record holding token (Brand.DomainToken), and what points the
+// domain at DomainTarget when that is known.
+func (m *Manager) DomainRecords(ctx context.Context, domain, token string) []customdomain.Record {
+	target := m.DomainTarget()
+	records := customdomain.Config{Target: target, Prefix: domainPrefix}.Records(ctx, domain, token)
+	if target == "" {
+		return records[:1]
+	}
+	return records
+}
 
 func validURL(field, v string) error {
 	if v == "" || strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") || (strings.HasPrefix(v, "/") && !strings.HasPrefix(v, "//")) {

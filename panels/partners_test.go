@@ -684,7 +684,7 @@ func TestWhiteLabelScreens(t *testing.T) {
 	a.ok(t, "reseller", r.TenantID, "PUT", "partner-brand/"+r.ID, map[string]any{"name": "Resell Cloud", "primary_color": "#E11D48",
 		"logo_url": "https://cdn.resell.test/logo.png", "domain": "portal.resell.test"})
 	_, view := a.call(t, "reseller", r.TenantID, "GET", "partner-brand/"+r.ID, nil)
-	if !strings.Contains(view, "_gofilament-verify.portal.resell.test") || !strings.Contains(view, "gofilament-verify=") || !strings.Contains(view, "In use") {
+	if !strings.Contains(view, `"_gofilament-verify.portal"`) || !strings.Contains(view, "gofilament-verify=") || !strings.Contains(view, "In use") {
 		t.Fatalf("brand view: %s", view)
 	}
 	// its customer's panel shows its brand (schema, for web and Flutter)
@@ -790,6 +790,21 @@ func TestBrandLogoUpload(t *testing.T) {
 	a.ok(t, "reseller", r.TenantID, "PUT", "partner-brand/"+r.ID, map[string]any{"logo_url": "https://cdn.logo.test/l.png"})
 	if _, b := m.BrandForTenant(ctx, "cust-boss"); b == nil || b.LogoURL != "https://cdn.logo.test/l.png" {
 		t.Fatalf("address: %+v", b)
+	}
+
+	// a custom domain comes with the DNS records to create, until it is verified
+	a.ok(t, "reseller", r.TenantID, "PUT", "partner-brand/"+r.ID, map[string]any{"domain": "portal.logo.lk"})
+	r, _ = m.Partner(ctx, r.ID)
+	brandView := func() string {
+		req := httptest.NewRequest("GET", "http://example.com/reseller/api/resources/partner-brand/"+r.ID, nil)
+		req.Header.Set("Authorization", "Bearer t")
+		req.Header.Set("X-Tenant-ID", r.TenantID)
+		rec := httptest.NewRecorder()
+		a.app.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if v := brandView(); !strings.Contains(v, "Connect portal.logo.lk") || !strings.Contains(v, `"_gofilament-verify.portal"`) || !strings.Contains(v, `"`+r.Brand.DomainToken+`"`) {
+		t.Fatalf("no DNS steps: %s", v)
 	}
 }
 
