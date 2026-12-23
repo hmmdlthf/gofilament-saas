@@ -27,6 +27,18 @@ func mustBuild(t *testing.T) *App {
 	return app
 }
 
+// mustBuildToday builds the demo at the real time, as the live one is.
+// Delegated access needs it: gofilament checks a delegation's expiry against
+// the wall clock, not the demo's.
+func mustBuildToday(t *testing.T) *App {
+	t.Helper()
+	app, err := Build(time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
 func serve(app *App, req *http.Request) *httptest.ResponseRecorder {
 	if req.RemoteAddr == "" || req.RemoteAddr == "192.0.2.1:1234" {
 		req.RemoteAddr = "198.51.100.4:5000"

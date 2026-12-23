@@ -459,7 +459,7 @@ func flowDelegatedAccess(t *testing.T, app *App) {
 	}
 }
 
-func TestFlowDelegatedAccess(t *testing.T) { flowDelegatedAccess(t, mustBuild(t)) }
+func TestFlowDelegatedAccess(t *testing.T) { flowDelegatedAccess(t, mustBuildToday(t)) }
 
 // flowAgreementClickwrap: the platform publishes a new agent agreement that
 // everyone must accept; Ari sees it pending and accepts it in his panel.
@@ -526,7 +526,7 @@ func TestFlowDistributorResellers(t *testing.T) { flowDistributorResellers(t, mu
 // Every flow on one App, as visitors would share it until the reset; then
 // every seat still signs in and opens its dashboard.
 func TestSeatsStillWorkAfterEveryFlow(t *testing.T) {
-	app := mustBuild(t)
+	app := mustBuildToday(t)
 	// the upgrade before the transfer: once Rae bills northwind, its plan
 	// changes are hers to bill
 	flowUpgradeAndPay(t, app)
