@@ -1,0 +1,43 @@
+package panels
+
+import "github.com/golaravel/gofilament/pkg/filament"
+
+// partnerMenu arranges a partner panel's side menu, unless the app has its
+// own: a layout set before (Panel.NavigationLayout), or one group for every
+// screen (AgentOptions.NavigationGroup). An app can also set its layout
+// after Agent, Reseller or Distributor; the last one counts. Screens the app
+// adds keep their own group, below these.
+func partnerMenu(p *filament.Panel, o AgentOptions, groups ...*filament.NavigationGroupDef) {
+	if o.NavigationGroup != "" || len(p.NavigationLayoutSlugs()) > 0 {
+		return
+	}
+	p.NavigationLayout(groups...)
+}
+
+func agentMenu() []*filament.NavigationGroupDef {
+	return []*filament.NavigationGroupDef{
+		filament.NavGroup("Customers", "referral-codes", "referred-customers").Icon("users"),
+		filament.NavGroup("Earnings", "partner-commissions", "partner-payouts", "partner-statement",
+			"partner-payout-account").Icon("banknotes"),
+		filament.NavGroup("My program", "partner-program", "partner-agreements").Icon("identification"),
+	}
+}
+
+func resellerMenu() []*filament.NavigationGroupDef {
+	return []*filament.NavigationGroupDef{
+		filament.NavGroup("Customers", "partner-customers", "customer-invitations", "partner-transfers", "partner-access").Icon("users"),
+		filament.NavGroup("Prices & invoices", "your-prices", "customer-prices", "customer-invoices", "my-prices").Icon("tag"),
+		filament.NavGroup("Earnings & bills", "partner-commissions", "partner-payouts", "partner-statement",
+			"partner-money", "partner-statements", "partner-payment", "partner-payout-account").Icon("banknotes"),
+		filament.NavGroup("My program", "partner-program", "partner-agreements", "partner-brand").Icon("identification"),
+	}
+}
+
+func distributorMenu() []*filament.NavigationGroupDef {
+	return []*filament.NavigationGroupDef{
+		filament.NavGroup("Resellers", "my-resellers", "partner-price-lists", "reseller-statements").Icon("office-building"),
+		filament.NavGroup("Earnings & bills", "partner-commissions", "partner-payouts", "partner-statements",
+			"partner-payment", "partner-payout-account").Icon("banknotes"),
+		filament.NavGroup("My program", "partner-program", "partner-agreements", "partner-brand").Icon("identification"),
+	}
+}

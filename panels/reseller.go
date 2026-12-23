@@ -85,6 +85,7 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 	p.Resource(r.Payment).Resource(r.Transfers).Resource(r.Access).Resource(r.Account).Resource(r.Brand)
 	gs, gp := gettingStarted(m, o)
 	p.Widgets(gs, gp, r.Stats, r.Progress)
+	partnerMenu(p, o, resellerMenu()...)
 	return r
 }
 

@@ -4,6 +4,12 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Changed
+- Partner panels group their side menu by topic (Customers or Resellers, Prices & invoices, Earnings, My program)
+  instead of one "Partner program" group. An app that sets `AgentOptions.NavigationGroup` or its own
+  `Panel.NavigationLayout` keeps its menu. Add `Panel.CollapsibleNavigationGroups()` for groups that open and close.
+- Requires gofilament v1.95.0.
+
 ## [v0.18.0] - 2026-12-23
 
 ### Changed

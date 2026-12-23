@@ -24,7 +24,8 @@ type AgentOptions struct {
 	// PartnerOf is the partner the request is for; default the partner
 	// whose org is the panel's tenant (ctx.Tenant()).
 	PartnerOf func(ctx *filament.Context) (*partners.Partner, error)
-	// NavigationGroup of the screens; default "Partner program".
+	// NavigationGroup puts every screen in one group. Without it, the
+	// panel gets a side menu with several (see partnerMenu).
 	NavigationGroup string
 	// OpenCustomer builds the link that opens a customer's panel with a
 	// delegated access token (what DelegatedAccess returns). Without it
@@ -80,6 +81,7 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 	if m.Enabled(partners.Agent) {
 		p.Widgets(r.Share)
 	}
+	partnerMenu(p, o, agentMenu()...)
 	return r
 }
 
