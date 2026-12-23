@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/golaravel/golaravel/pkg/ledger"
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/ledger"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // Automated partner payouts, through golaravel's payout drivers (Stripe

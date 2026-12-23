@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"time"
 
-	gcontext "github.com/golaravel/golaravel/pkg/context"
-	"github.com/golaravel/golaravel/pkg/features"
-	"github.com/golaravel/golaravel/pkg/invoice"
-	"github.com/golaravel/golaravel/pkg/payment"
-	"github.com/golaravel/golaravel/pkg/router"
+	gcontext "github.com/hmmdlthf/golaravel/pkg/context"
+	"github.com/hmmdlthf/golaravel/pkg/features"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/router"
 )
 
 // FeaturePlans gives golaravel's features manager each tenant's plan: the

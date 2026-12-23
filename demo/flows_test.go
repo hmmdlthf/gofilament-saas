@@ -13,8 +13,8 @@ import (
 
 	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/saas"
-	"github.com/golaravel/golaravel/pkg/invoice"
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // The flows of the spec, driven through the panels' HTTP API as the

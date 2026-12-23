@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/golaravel/golaravel/pkg/invoice"
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // startGateway opens the gateway subscription for s (or, for a plan change,

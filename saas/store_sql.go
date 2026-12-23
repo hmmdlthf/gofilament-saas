@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/golaravel/golaravel/pkg/database"
+	"github.com/hmmdlthf/golaravel/pkg/database"
 )
 
 // SQLStore keeps billing in four tables (saas_plans, saas_prices,

@@ -17,7 +17,7 @@ import (
 	"github.com/golaravel/gofilament/pkg/infolists"
 	"github.com/golaravel/gofilament/pkg/tables"
 	"github.com/golaravel/gofilament/pkg/widgets"
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // PartnersGroup is the navigation group of the partner program screens.

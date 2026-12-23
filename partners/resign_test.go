@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golaravel/golaravel/pkg/events"
+	"github.com/hmmdlthf/golaravel/pkg/events"
 
 	"github.com/golaravel/gofilament-saas/partners"
 )

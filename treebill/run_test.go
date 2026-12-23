@@ -11,8 +11,8 @@ import (
 
 	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/treebill"
-	"github.com/golaravel/golaravel/pkg/events"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/events"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 // fakeMeter returns daily(day) for each day asked, and records the calls.

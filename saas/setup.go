@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 // Invoice line kinds, in Line.Meta["fee"]: partner commissions pay a setup

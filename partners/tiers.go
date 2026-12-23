@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 var tierKey = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)

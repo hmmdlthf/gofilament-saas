@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/golaravel/golaravel/pkg/database"
+	"github.com/hmmdlthf/golaravel/pkg/database"
 )
 
 // Doc is a stored record: a JSON body plus the columns it is looked up by.

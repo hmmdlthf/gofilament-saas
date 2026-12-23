@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/golaravel/gofilament/pkg/filament"
-	"github.com/golaravel/golaravel/pkg/auth"
+	"github.com/hmmdlthf/golaravel/pkg/auth"
 )
 
 // demoPassword is shown on the login screens: these are public accounts.

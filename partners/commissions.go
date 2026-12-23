@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/saas"
-	"github.com/golaravel/golaravel/pkg/invoice"
-	"github.com/golaravel/golaravel/pkg/ledger"
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/ledger"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // Ledger accounts (platform scope). Each partner has a pending account

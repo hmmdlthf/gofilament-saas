@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/saas"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 func lineOf(inv *invoice.Invoice, desc string) *invoice.Line {

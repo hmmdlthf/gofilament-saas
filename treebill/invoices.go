@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/golaravel/gofilament-saas/partners"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 // Invoice Meta keys. MetaKind is "monthly" or "period".

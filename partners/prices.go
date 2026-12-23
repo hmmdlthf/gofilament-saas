@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/saas"
-	"github.com/golaravel/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // Partner's prices (BillingMode PartnerPrice): a reseller sets its own

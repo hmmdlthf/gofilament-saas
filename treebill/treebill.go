@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/partners"
-	"github.com/golaravel/golaravel/pkg/events"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/events"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 // Doc kinds.

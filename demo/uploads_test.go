@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golaravel/golaravel/pkg/storage"
+	"github.com/hmmdlthf/golaravel/pkg/storage"
 )
 
 // TestMain removes the process's upload folder once the tests are done.

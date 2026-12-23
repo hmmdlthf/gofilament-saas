@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/golaravel/gofilament-saas/partners"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 func (c *Charge) doc() partners.Doc {

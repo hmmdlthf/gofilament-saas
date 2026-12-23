@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/golaravel/gofilament-saas/treebill"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 func TestZoneForUsesNearestProfile(t *testing.T) {

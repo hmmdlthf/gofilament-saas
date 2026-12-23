@@ -18,7 +18,7 @@ concurrency:
 
 env:
   # The golaravel and gofilament modules come from github.com/hmmdlthf (see
-  # go.mod's replace directives). They are public today; GOLARAVEL_READ_TOKEN
+  # go.mod). They are public today; GOLARAVEL_READ_TOKEN
   # is for the day they are not.
   GOPRIVATE: github.com/hmmdlthf/*
   # Repository variables override these (Settings -> Secrets and variables).

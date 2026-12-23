@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/golaravel/gofilament-saas/saas"
-	"github.com/golaravel/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
 // Resellers under PlatformBills (this phase):

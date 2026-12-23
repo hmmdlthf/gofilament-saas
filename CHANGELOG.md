@@ -4,6 +4,11 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Changed
+- **Breaking for apps:** requires golaravel v1.45.0, whose module path is now `github.com/hmmdlthf/golaravel`, and
+  gofilament v1.93.0. Change `github.com/golaravel/golaravel` to the new path in your imports and remove its `replace`
+  line from `go.mod`.
+
 ### Added
 - Partner-price resellers can set a price and setup fee per customer (`SetCustomerPrice`, `CustomerPrices`,
   `OrderRequest.Amount` / `.SetupFee`): the customer's, then the reseller's default, then the list price. A
