@@ -4,6 +4,12 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- Charts for the super admin dashboard, to add with `p.Widgets`: `panels.CollectedChart` (invoices paid each month, per
+  currency), `panels.GrowthChart` (subscriptions started and lost each month) and `panels.PlansChart` (live
+  subscriptions by plan).
+- `Billing.History` and `Billing.PlanCounts`, the numbers behind them.
+
 ### Changed
 - Partner panels group their side menu by topic (Customers or Resellers, Prices & invoices, Earnings, My program)
   instead of one "Partner program" group. An app that sets `AgentOptions.NavigationGroup` or its own
