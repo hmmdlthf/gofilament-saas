@@ -4,6 +4,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ## [Unreleased]
 
+## [v0.18.0] - 2026-12-23
+
 ### Changed
 - **Breaking for apps:** requires golaravel v1.45.0, whose module path is now `github.com/hmmdlthf/golaravel`, and
   gofilament v1.93.0. Change `github.com/golaravel/golaravel` to the new path in your imports and remove its `replace`
@@ -13,6 +15,14 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 - Partner-price resellers can set a price and setup fee per customer (`SetCustomerPrice`, `CustomerPrices`,
   `OrderRequest.Amount` / `.SetupFee`): the customer's, then the reseller's default, then the list price. A
   *Customer prices* screen and two fields on Order.
+- `DistributorResources.Stats` and `.Progress`: a distributor's dashboard shows its stats and next tier.
+- A live demo with sample data, in `demo/`.
+
+### Fixed
+- Payout onboarding returns to the panel's payout account page.
+- "Next tier" shows money in major units, not cents.
+- A failed payout's reason follows a colon.
+- The dialogs for accepting a transfer or an agreement say what applies to that customer or partner.
 
 ## [v0.17.0] - 2026-12-14
 

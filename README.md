@@ -73,9 +73,9 @@ panels.Agent(partnerPanel, pm)
 The module path is `github.com/golaravel/gofilament-saas`, served from this repository. gofilament is served from `github.com/hmmdlthf` the same way; golaravel is `github.com/hmmdlthf/golaravel` and needs no `replace`:
 
 ```
-require github.com/golaravel/gofilament-saas v0.11.0
+require github.com/golaravel/gofilament-saas v0.18.0
 
-replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.11.0
+replace github.com/golaravel/gofilament-saas => github.com/hmmdlthf/gofilament-saas v0.18.0
 replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.93.0
 ```
 
