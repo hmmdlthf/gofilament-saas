@@ -81,7 +81,7 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 	if m.Enabled(partners.Agent) {
 		p.Widgets(r.Share)
 	}
-	partnerMenu(p, o, agentMenu()...)
+	partnerMenu(p, o, AgentMenu()...)
 	return r
 }
 
