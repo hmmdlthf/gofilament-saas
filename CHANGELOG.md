@@ -5,6 +5,10 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **One-time add-ons**: an add-on with a price paid once (`AddonPrice.Once`, "One-time price" on the platform). Customers
+  buy it under Add-ons with an ordinary invoice, and own it as soon as that is paid: it stays through renewals, plan
+  changes and new subscriptions. `Billing.BuyAddon`, `AddonOrder`, `CancelAddonOrder`, `Addon.OneTime` and
+  `Customer.OwnedAddons`. Plans that include the add-on's features don't need it.
 - Charts for the super admin dashboard, to add with `p.Widgets`: `panels.CollectedChart` (invoices paid each month, per
   currency), `panels.GrowthChart` (subscriptions started and lost each month) and `panels.PlansChart` (live
   subscriptions by plan).

@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -19,7 +21,8 @@ import (
 )
 
 // FeaturePlans gives golaravel's features manager each tenant's plan: the
-// plan of its live subscription (trialing, active or past due).
+// plan of its live subscription (trialing, active or past due), with the
+// subscription's add-ons and the one-time ones the customer owns.
 //
 //	features.New(features.Options{DB: db, Plans: billing.FeaturePlans()})
 func (b *Billing) FeaturePlans() features.Plans {
@@ -35,11 +38,17 @@ func (b *Billing) FeaturePlans() features.Plans {
 		if err != nil {
 			return "", nil, err
 		}
-		if len(s.Addons) == 0 {
+		keys := slices.Clone(s.Addons)
+		if c, err := b.store.Customer(ctx, s.CustomerID); err == nil {
+			keys = append(keys, slices.Sorted(maps.Keys(c.OwnedAddons))...)
+		} else if !errors.Is(err, ErrNotFound) {
+			return "", nil, err
+		}
+		if len(keys) == 0 {
 			return p.Key, p.Features, nil
 		}
-		addons := make([]*Addon, 0, len(s.Addons))
-		for _, k := range s.Addons {
+		addons := make([]*Addon, 0, len(keys))
+		for _, k := range keys {
 			if a, err := b.store.AddonByKey(ctx, k); err == nil {
 				addons = append(addons, a)
 			}

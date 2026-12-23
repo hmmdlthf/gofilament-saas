@@ -84,11 +84,15 @@ type Plan struct {
 	Version   int       `json:"version"`
 }
 
-// AddonPrice is what an add-on costs in one currency for monthly or yearly billing.
+// AddonPrice is what an add-on costs in one currency: monthly and yearly with
+// the subscription, or Once.
 type AddonPrice struct {
 	Currency string `json:"currency"`
 	Monthly  int64  `json:"monthly,omitempty"` // minor units per month
 	Yearly   int64  `json:"yearly,omitempty"`  // minor units per year
+	// Once makes it a one-time add-on: BuyAddon invoices it a single time
+	// and the customer keeps it.
+	Once int64 `json:"once,omitempty"` // minor units
 }
 
 // Addon is an optional feature pack (for example "ecommerce") that can be
@@ -107,6 +111,19 @@ type Addon struct {
 	CreatedAt   time.Time             `json:"created_at"`
 	UpdatedAt   time.Time             `json:"updated_at"`
 	Version     int                   `json:"version"`
+}
+
+// OneTime reports whether the add-on is paid once instead of with every
+// renewal.
+func (a *Addon) OneTime() bool {
+	if a != nil {
+		for _, pr := range a.Prices {
+			if pr.Once > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // PriceFor returns the minor-unit amount for currency and interval, if configured.
@@ -246,12 +263,15 @@ type Customer struct {
 	// only what a higher fee adds. SetupLastActive is when the customer was
 	// last invoiced; a new subscription more than Options.SetupWindow after
 	// it pays the setup fee again.
-	SetupCharged    map[string]int64  `json:"setup_charged,omitempty"`
-	SetupLastActive time.Time         `json:"setup_last_active,omitzero"`
-	Meta            map[string]string `json:"meta,omitempty"`
-	CreatedAt       time.Time         `json:"created_at"`
-	UpdatedAt       time.Time         `json:"updated_at"`
-	Version         int               `json:"version"`
+	SetupCharged    map[string]int64 `json:"setup_charged,omitempty"`
+	SetupLastActive time.Time        `json:"setup_last_active,omitzero"`
+	// OwnedAddons are the one-time add-ons paid for, by key, with when. They
+	// stay through plan changes and new subscriptions.
+	OwnedAddons map[string]time.Time `json:"owned_addons,omitempty"`
+	Meta        map[string]string    `json:"meta,omitempty"`
+	CreatedAt   time.Time            `json:"created_at"`
+	UpdatedAt   time.Time            `json:"updated_at"`
+	Version     int                  `json:"version"`
 }
 
 // Status is where a subscription stands.

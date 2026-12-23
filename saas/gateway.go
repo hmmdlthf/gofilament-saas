@@ -84,7 +84,8 @@ func (b *Billing) subscribeEvents() {
 		return nil
 	})
 	b.listen(invoice.EventPaid, func(p any) error {
-		if e, ok := p.(invoice.Event); ok && e.Invoice != nil && e.Invoice.Meta["saas_subscription"] != "" {
+		if e, ok := p.(invoice.Event); ok && e.Invoice != nil &&
+			(e.Invoice.Meta["saas_subscription"] != "" || e.Invoice.Meta[metaAddon] != "") {
 			if _, err := b.invoicePaid(bg, e.Invoice.ID); err != nil {
 				b.log.Error("saas: invoice paid", "invoice", e.Invoice.ID, "error", err)
 			}

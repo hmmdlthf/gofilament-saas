@@ -34,8 +34,11 @@ func (b *Billing) SaveAddon(ctx context.Context, a *Addon) (*Addon, error) {
 			if cur == "" {
 				cur = strings.ToUpper(strings.TrimSpace(k))
 			}
-			if len(cur) != 3 || pr.Monthly < 0 || pr.Yearly < 0 {
+			if len(cur) != 3 || pr.Monthly < 0 || pr.Yearly < 0 || pr.Once < 0 {
 				return nil, fmt.Errorf("%w: invalid add-on price for %q", ErrInvalid, k)
+			}
+			if c.OneTime() && (pr.Monthly > 0 || pr.Yearly > 0) {
+				return nil, fmt.Errorf("%w: an add-on is paid once, or monthly and yearly, not both", ErrInvalid)
 			}
 			pr.Currency = cur
 			norm[cur] = pr
@@ -113,7 +116,8 @@ func (b *Billing) normalizeAddons(ctx context.Context, keys, keepExisting []stri
 
 // SetSubscriptionAddons sets the add-ons attached to an existing subscription
 // without changing its base Plan or Price. Add-ons whose features are already
-// included in the base plan are free; others are billed on each renewal.
+// included in the base plan are free; others are billed on each renewal. A
+// one-time add-on set here is a gift: nothing is billed (BuyAddon sells it).
 func (b *Billing) SetSubscriptionAddons(ctx context.Context, subID string, keys []string) (*Subscription, error) {
 	for attempt := 0; ; attempt++ {
 		s, err := b.store.Subscription(ctx, subID)
