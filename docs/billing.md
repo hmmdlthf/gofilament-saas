@@ -49,6 +49,8 @@ billing.UseFeatures(feats) // plan forms check values against the registered fea
 billing.Routes(app.Router) // /billing/card, /billing/pay, /billing/checkout, /billing/invoice
 
 panels.Admin(centralPanel, billing)   // super admin: plans, prices, customers, subscriptions, invoices, dashboard
+// optional charts for its dashboard: money collected, new and lost subscriptions, subscriptions by plan
+centralPanel.Widgets(panels.CollectedChart(billing), panels.GrowthChart(billing), panels.PlansChart(billing))
 panels.Customer(appPanel, billing)    // tenants: their subscription, plans, invoices
 
 // every few minutes: renewals, trial ends, retries, cancellations

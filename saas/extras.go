@@ -120,3 +120,87 @@ func (b *Billing) Metrics(ctx context.Context) (*Metrics, error) {
 	}
 	return m, nil
 }
+
+// Month is one calendar month (UTC) of History.
+type Month struct {
+	Start time.Time `json:"start"`
+	// New counts the subscriptions started in the month (incomplete ones
+	// left out), Churned those that were canceled or ended in it.
+	New     int `json:"new"`
+	Churned int `json:"churned"`
+	// Collected is the money of the platform's invoices paid in the month,
+	// per currency in minor units, tax included.
+	Collected map[string]int64 `json:"collected,omitempty"`
+}
+
+// History returns the last n months, oldest first and this one included. It
+// reads every subscription and paid invoice, so cache it on large installs.
+func (b *Billing) History(ctx context.Context, n int) ([]Month, error) {
+	n = max(n, 1)
+	now := b.now().UTC()
+	out := make([]Month, n)
+	for i := range out {
+		out[i] = Month{Start: time.Date(now.Year(), now.Month()-time.Month(n-1-i), 1, 0, 0, 0, 0, time.UTC), Collected: map[string]int64{}}
+	}
+	first := out[0].Start
+	at := func(t time.Time) *Month {
+		t = t.UTC()
+		i := (t.Year()-first.Year())*12 + int(t.Month()) - int(first.Month())
+		if t.IsZero() || i < 0 || i >= n {
+			return nil
+		}
+		return &out[i]
+	}
+	subs, _, err := b.store.Subscriptions(ctx, SubscriptionQuery{})
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range subs {
+		if m := at(s.CreatedAt); m != nil && s.Status != Incomplete {
+			m.New++
+		}
+		if m := at(s.EndedAt); m != nil && (s.Status == Canceled || s.Status == Ended) {
+			m.Churned++
+		}
+	}
+	paid, _, err := b.invoices.Invoices(ictx(ctx), invoice.Query{IssuerID: b.IssuerID(), Kind: invoice.KindInvoice, Status: invoice.Paid})
+	if err != nil {
+		return nil, err
+	}
+	for _, inv := range paid {
+		if m := at(inv.PaidAt); m != nil && inv.AmountPaid > 0 {
+			m.Collected[inv.Currency] += inv.AmountPaid
+		}
+	}
+	return out, nil
+}
+
+// PlanCount is how many live subscriptions a plan has.
+type PlanCount struct {
+	Plan *Plan `json:"plan"`
+	Live int   `json:"live"`
+}
+
+// PlanCounts counts the live subscriptions (trials included) of every plan
+// that has any, in the plans' order.
+func (b *Billing) PlanCounts(ctx context.Context) ([]PlanCount, error) {
+	subs, _, err := b.store.Subscriptions(ctx, SubscriptionQuery{Live: true})
+	if err != nil {
+		return nil, err
+	}
+	live := map[string]int{}
+	for _, s := range subs {
+		live[s.PlanID]++
+	}
+	plans, err := b.Plans(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []PlanCount
+	for _, p := range plans {
+		if live[p.ID] > 0 {
+			out = append(out, PlanCount{Plan: p, Live: live[p.ID]})
+		}
+	}
+	return out, nil
+}
