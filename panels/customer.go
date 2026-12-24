@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/gofilament/pkg/filament"
@@ -153,9 +154,11 @@ type CustomerAddonRow struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	PriceText   string `json:"price_text"`
-	Status      string `json:"status"` // "included", "active", "available"
+	Status      string `json:"status"` // "included", "active", "owned", "to_pay", "available"
 	SubID       string `json:"-"`
 	CanToggle   bool   `json:"-"`
+	CanBuy      bool   `json:"-"` // a one-time add-on
+	PayURL      string `json:"-"`
 }
 
 func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.BaseResource[*CustomerAddonRow] {
@@ -168,8 +171,8 @@ func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Ba
 		CanDelete(func(*filament.Context, *CustomerAddonRow) bool { return false }).
 		CanDeleteAny(func(*filament.Context) bool { return false })
 
-	statusLabels := map[string]string{"included": "Included in plan", "active": "Active", "available": "Available"}
-	statusColors := map[string]string{"included": "success", "active": "primary", "available": "gray"}
+	statusLabels := map[string]string{"included": "Included in plan", "active": "Active", "owned": "Yours to keep", "to_pay": "To pay", "available": "Available"}
+	statusColors := map[string]string{"included": "success", "active": "primary", "owned": "success", "to_pay": "warning", "available": "gray"}
 
 	res.Table(func(t *tables.Table[*CustomerAddonRow]) *tables.Table[*CustomerAddonRow] {
 		return t.Columns(
@@ -192,6 +195,31 @@ func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Ba
 					_, err = b.SetSubscriptionAddons(ctx, sub.ID, next)
 					return plainErr(err)
 				}).SuccessMessage("Add-on added to your subscription"),
+			tables.Action[*CustomerAddonRow]("buy").Label("Buy").Icon("heroicon-shopping-cart").Color("primary").
+				Visible(func(r *CustomerAddonRow) bool { return r.Status == "available" && r.CanBuy }).
+				RequiresConfirmation().
+				ModalDescription("You get an invoice, paid once. The add-on is yours as soon as it is paid.").
+				Handle(func(ctx context.Context, r *CustomerAddonRow, _ map[string]any) error {
+					fc := filament.FromContext(ctx)
+					if fc == nil {
+						return errors.New("sign in again")
+					}
+					_, err := b.BuyAddon(ctx, o.TenantOf(fc), r.Key)
+					return plainErr(err)
+				}).SuccessMessage("Ordered. Press Pay to get the add-on."),
+			tables.Action[*CustomerAddonRow]("pay").Label("Pay").Icon("heroicon-banknotes").Color("primary").
+				Visible(func(r *CustomerAddonRow) bool { return r.PayURL != "" }).
+				URL(func(r *CustomerAddonRow) string { return r.PayURL }),
+			tables.Action[*CustomerAddonRow]("cancel_order").Label("Cancel order").Icon("heroicon-x-circle").Color("danger").
+				Visible(func(r *CustomerAddonRow) bool { return r.Status == "to_pay" }).
+				RequiresConfirmation().
+				Handle(func(ctx context.Context, r *CustomerAddonRow, _ map[string]any) error {
+					fc := filament.FromContext(ctx)
+					if fc == nil {
+						return errors.New("sign in again")
+					}
+					return plainErr(b.CancelAddonOrder(ctx, o.TenantOf(fc), r.Key))
+				}).SuccessMessage("Order canceled"),
 			tables.Action[*CustomerAddonRow]("remove").Label("Remove").Icon("heroicon-minus-circle").Color("danger").
 				Visible(func(r *CustomerAddonRow) bool { return r.Status == "active" && r.CanToggle }).
 				RequiresConfirmation().
@@ -221,6 +249,10 @@ func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Ba
 		var sub *saas.Subscription
 		var plan *saas.Plan
 		var price *saas.Price
+		var owned map[string]time.Time
+		if c, err := b.CustomerByTenant(goCtx, o.TenantOf(ctx)); err == nil {
+			owned = c.OwnedAddons
+		}
 		if s, err := b.LiveSubscription(goCtx, o.TenantOf(ctx)); err == nil && s != nil {
 			sub = s
 			plan, _ = b.Plan(goCtx, s.PlanID)
@@ -241,7 +273,8 @@ func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Ba
 			}
 			if sub != nil {
 				row.SubID = sub.ID
-				row.CanToggle = sub.Status.Live()
+				row.CanToggle = sub.Status.Live() && !a.OneTime()
+				row.CanBuy = a.Prices[sub.Currency].Once > 0
 				if price != nil {
 					if amt, ok := a.PriceFor(sub.Currency, price.Interval); ok && amt > 0 {
 						row.PriceText = fmt.Sprintf("+ %s %.2f / %s", sub.Currency, float64(amt)/100.0, price.Interval)
@@ -251,8 +284,18 @@ func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Ba
 				case a.IncludedIn(plan):
 					row.Status = "included"
 					row.PriceText = "Included in plan"
+				case !owned[a.Key].IsZero():
+					row.Status = "owned"
 				case slices.Contains(sub.Addons, a.Key):
 					row.Status = "active"
+				case row.CanBuy:
+					inv, err := b.AddonOrder(goCtx, o.TenantOf(ctx), a.Key)
+					if err != nil {
+						return nil, err
+					}
+					if inv != nil {
+						row.Status, row.PayURL = "to_pay", b.PayLink(inv.ID)
+					}
 				}
 			}
 			out = append(out, row)
@@ -443,4 +486,25 @@ func choose(ctx context.Context, b *saas.Billing, o CustomerOptions, fc *filamen
 	}
 	_, err = b.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: priceID})
 	return err
+}
+
+// customerAddonKeys is what a customer may set on their subscription: a
+// one-time add-on is bought, so new ones are refused and those staff gave stay.
+func customerAddonKeys(ctx context.Context, b *saas.Billing, s *saas.Subscription, keys []string) ([]string, error) {
+	var out []string
+	for _, k := range s.Addons {
+		if a, err := b.AddonByKey(ctx, k); err == nil && a.OneTime() {
+			out = append(out, k)
+		}
+	}
+	for _, k := range keys {
+		if slices.Contains(out, k) {
+			continue
+		}
+		if a, err := b.AddonByKey(ctx, k); err == nil && a.OneTime() {
+			return nil, fmt.Errorf("%s is bought under Add-ons", a.Name)
+		}
+		out = append(out, k)
+	}
+	return out, nil
 }

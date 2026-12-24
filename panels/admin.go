@@ -952,7 +952,14 @@ func subscriptionActions(b *saas.Billing, customer bool) []*tables.TableAction[*
 				)
 			}).
 			Handle(func(ctx context.Context, s *SubscriptionRow, data map[string]any) error {
-				_, err := b.SetSubscriptionAddons(ctx, s.ID, parseAddonKeys(data["addons"]))
+				keys := parseAddonKeys(data["addons"])
+				if customer {
+					var err error
+					if keys, err = customerAddonKeys(ctx, b, s.Subscription, keys); err != nil {
+						return plainErr(err)
+					}
+				}
+				_, err := b.SetSubscriptionAddons(ctx, s.ID, keys)
 				return plainErr(err)
 			}).SuccessMessage("Add-ons updated"),
 		tables.Action[*SubscriptionRow]("cancel").Label("Cancel").Icon("heroicon-x-circle").Color("danger").

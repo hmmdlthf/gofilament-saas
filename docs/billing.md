@@ -81,6 +81,15 @@ seats, _ := billing.CreatePrice(ctx, saas.Price{PlanID: pro.ID, Currency: "USD",
   Gateway-run prices can't have one, and partner-billed subscriptions are charged none. Lines are tagged
   `Meta["fee"]` = `setup` or `recurring`, which partner commissions read.
 
+### Add-ons paid once
+
+An add-on with a one-time price (`AddonPrice.Once`) is bought with `BuyAddon`, or the Buy button on the customer's
+Add-ons screen. That issues an ordinary invoice. Once it is paid the customer owns the add-on (`Customer.OwnedAddons`)
+and `FeaturePlans` gives its features with every later plan or subscription, without billing it again. A customer still
+needs a live subscription to use it. A plan that already has the add-on's features doesn't need it.
+
+Staff can give one away: add it to the subscription's add-ons. A credit note doesn't take a bought add-on back.
+
 ### How a price is collected
 
 | `Collection` | How | Plan changes | Trials |

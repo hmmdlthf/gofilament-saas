@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hmmdlthf/golaravel/pkg/events"
@@ -86,6 +87,7 @@ type Billing struct {
 	setupWindow time.Duration
 	// beforeRenewal hooks run before a period is renewed (BeforeRenewal).
 	beforeRenewal []func(ctx context.Context, s *Subscription)
+	orders        sync.Mutex // one BuyAddon at a time
 	// pricer overrides what subscriptions pay (UsePricer).
 	pricer PriceFunc
 }
@@ -757,7 +759,7 @@ func (b *Billing) invoicePaid(ctx context.Context, invoiceID string) (*Subscript
 	}
 	subID := inv.Meta["saas_subscription"]
 	if subID == "" {
-		return nil, nil
+		return nil, b.addonPaid(ctx, inv)
 	}
 	renewed := false
 	s, err := b.change(ctx, subID, "paid", func(s *Subscription) error {

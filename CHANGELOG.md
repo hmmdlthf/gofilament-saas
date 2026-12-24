@@ -5,6 +5,10 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **One-time add-ons**: an add-on with a price paid once (`AddonPrice.Once`, "One-time price" on the platform). Customers
+  buy it under Add-ons with an ordinary invoice, and own it as soon as that is paid: it stays through renewals, plan
+  changes and new subscriptions. `Billing.BuyAddon`, `AddonOrder`, `CancelAddonOrder`, `Addon.OneTime` and
+  `Customer.OwnedAddons`. Plans that include the add-on's features don't need it.
 - Packs of AI credits, sold by invoice: `Billing.SellCredits(meter)` with golaravel's `pkg/ai/credits`, and the tenants'
   *Buy AI credits* screen, `panels.CreditPacks`. The credits are added once, when the invoice is paid.
 - The *Brand* screen shows partners how to connect their custom domain step by step, with each DNS record ready to

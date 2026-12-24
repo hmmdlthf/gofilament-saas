@@ -19,6 +19,7 @@ type AddonRow struct {
 	Currency   string  `json:"currency"`
 	Monthly    float64 `json:"monthly"`
 	Yearly     float64 `json:"yearly"`
+	Once       float64 `json:"once"`
 	PricesText string  `json:"prices_text"`
 	FeatText   string  `json:"features_text"`
 }
@@ -38,6 +39,10 @@ func addonRow(a *saas.Addon) *AddonRow {
 			r.Yearly = float64(pr.Yearly) / 100.0
 			parts = append(parts, fmt.Sprintf("%s %.2f/yr", cur, r.Yearly))
 		}
+		if pr.Once > 0 {
+			r.Once = float64(pr.Once) / 100.0
+			parts = append(parts, fmt.Sprintf("%s %.2f once", cur, r.Once))
+		}
 	}
 	r.PricesText = strings.Join(parts, " · ")
 	if len(a.Features) > 0 {
@@ -48,7 +53,7 @@ func addonRow(a *saas.Addon) *AddonRow {
 }
 
 // AddonsResource is the super-admin "Add-ons" resource for managing
-// per-feature add-ons and their monthly/yearly prices.
+// per-feature add-ons and their monthly/yearly or one-time prices.
 func AddonsResource(b *saas.Billing) *filament.BaseResource[*AddonRow] {
 	res := filament.NewResource[*AddonRow]("addons").
 		ModelName("Add-on").PluralModelName("Add-ons").
@@ -76,6 +81,8 @@ func AddonsResource(b *saas.Billing) *filament.BaseResource[*AddonRow] {
 				forms.TextInput("currency").Label("Currency").Default("LKR").MaxLength(3),
 				forms.TextInput("monthly").Label("Monthly price").Numeric().Default("0"),
 				forms.TextInput("yearly").Label("Yearly price").Numeric().Default("0"),
+				forms.TextInput("once").Label("One-time price").Numeric().Default("0").
+					HelperText("Paid once instead of monthly or yearly. The customer keeps the add-on."),
 				forms.TextInput("sort").Label("Order").Numeric().Default("0"),
 				forms.Toggle("public").Label("Public").Default(true),
 				forms.Toggle("archived").Label("Archived"),
@@ -93,6 +100,7 @@ func AddonsResource(b *saas.Billing) *filament.BaseResource[*AddonRow] {
 		}
 		mo, _ := strconv.ParseFloat(str(data["monthly"]), 64)
 		yr, _ := strconv.ParseFloat(str(data["yearly"]), 64)
+		once, _ := strconv.ParseFloat(str(data["once"]), 64)
 		sortOrd, _ := strconv.Atoi(str(data["sort"]))
 		var feats map[string]any
 		if raw := strings.TrimSpace(str(data["features_text"])); raw != "" {
@@ -107,7 +115,7 @@ func AddonsResource(b *saas.Billing) *filament.BaseResource[*AddonRow] {
 			Description: str(data["description"]),
 			Features:    feats,
 			Prices: map[string]saas.AddonPrice{
-				cur: {Currency: cur, Monthly: int64(mo*100 + 0.5), Yearly: int64(yr*100 + 0.5)},
+				cur: {Currency: cur, Monthly: int64(mo*100 + 0.5), Yearly: int64(yr*100 + 0.5), Once: int64(once*100 + 0.5)},
 			},
 			Public:   truthy(data["public"]),
 			Archived: truthy(data["archived"]),
@@ -172,7 +180,7 @@ func addonOptions(b *saas.Billing, publicOnly bool) forms.OptionsFunc {
 		}
 		var out []forms.Option
 		for _, a := range list {
-			if a.Archived || (publicOnly && !a.Public) {
+			if a.Archived || (publicOnly && (!a.Public || a.OneTime())) {
 				continue
 			}
 			out = append(out, forms.Option{Value: a.Key, Label: a.Name, Description: addonRow(a).PricesText})
