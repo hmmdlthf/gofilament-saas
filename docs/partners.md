@@ -548,7 +548,7 @@ Resellers and distributors can replace the platform's brand with their own (*Bra
 - **Custom domains** are used only once verified:
   - Setting one gives a token. The partner adds a TXT record `_gofilament-verify.<domain>` holding it, then *Verify domain* (`VerifyDomain`).
   - A domain belongs to one partner only.
-  - The *Brand* screen shows the CNAME to create: the domain pointing at `DomainTarget`.
+  - The *Brand* screen's View lists the records to create with copy buttons (`DomainRecords`): the TXT record, and a CNAME to `DomainTarget` (address records for a domain without a subdomain).
 - **Serving custom domains** (`Options.Domains`, a `DomainProvisioner`):
   - Once a domain is verified, the module asks the hosting to serve it (`ServeDomain`):
     - `partners.GopleskDomains` adds it as an alias of the app on Goplesk (v1.6.0 or later);

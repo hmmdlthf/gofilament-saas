@@ -10,6 +10,7 @@ import (
 	"github.com/golaravel/gofilament/pkg/forms"
 	"github.com/golaravel/gofilament/pkg/infolists"
 	"github.com/golaravel/gofilament/pkg/tables"
+	"github.com/hmmdlthf/golaravel/pkg/customdomain"
 )
 
 // WhiteLabelOptions configure WhiteLabel.
@@ -61,7 +62,6 @@ type BrandRow struct {
 	partners.Brand
 	State      string `json:"state"`
 	DomainText string `json:"domain_text"`
-	TXTName    string `json:"txt_name"`
 	CNAME      string `json:"cname"`
 	// the upload fields, filled with the stored paths
 	LogoFile     string `json:"logo_file,omitempty"`
@@ -88,7 +88,6 @@ func brandRow(ctx context.Context, m *partners.Manager, p *partners.Partner) *Br
 		r.DomainText = "No custom domain"
 	case r.DomainVerifiedAt.IsZero():
 		r.DomainText = "Waiting for the DNS record"
-		r.TXTName = partners.DomainRecord(r.Domain)
 	case r.DomainError != "":
 		r.DomainText = "Verified; our servers couldn't take it on yet (we retry every hour): " + r.DomainError
 	case !r.DomainServedAt.IsZero():
@@ -192,11 +191,17 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 				infolists.TextEntry("primary_color").Label("Main colour"), infolists.TextEntry("logo_url").Label("Logo"),
 				infolists.TextEntry("email_from_address").Label("Emails from"), infolists.TextEntry("support_email").Label("Support"),
 			),
-			infolists.Section("Custom domain: add this TXT record at your DNS provider, then Verify domain").Columns(3).Schema(
+			infolists.Section("Custom domain").Columns(3).Schema(
 				infolists.TextEntry("domain").Label("Domain"), infolists.TextEntry("domain_text").Label("State"),
 				infolists.TextEntry("cname").Label("Point it at us (CNAME)").Copyable(),
-				infolists.TextEntry("txt_name").Label("TXT record name").Copyable(), infolists.TextEntry("domain_token").Label("TXT value").Copyable(),
 			),
+			infolists.DomainSetup(func(record any) (string, []customdomain.Record) {
+				r, ok := record.(*BrandRow)
+				if !ok || r.Domain == "" || !r.DomainVerifiedAt.IsZero() {
+					return "", nil
+				}
+				return r.Domain, m.DomainRecords(context.Background(), r.Domain, r.DomainToken)
+			}).Then("Come back here and choose Verify domain, the check mark at the top."),
 		)
 	})
 	res.OnUpdate(func(ctx *filament.Context, id string, data map[string]any) error {
@@ -286,7 +291,7 @@ func firstFile(v any) string {
 
 func customDomainHelp(m *partners.Manager) string {
 	if t := m.DomainTarget(); t != "" {
-		return "e.g. portal.yourcompany.com. Add a CNAME record pointing it at " + t + ", then verify it below."
+		return "e.g. portal.yourcompany.com. Save, then open View: it shows the DNS records to add, one of them pointing the domain at " + t + "."
 	}
-	return "e.g. portal.yourcompany.com, pointed at our servers, then verified below."
+	return "e.g. portal.yourcompany.com. Save, then open View: it shows the DNS records to add."
 }
