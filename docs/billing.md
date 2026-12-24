@@ -184,10 +184,31 @@ The customer screens and the admin screens show them. Put them in emails too.
 | Subscription | Change plan, Cancel at period end, Keep my plan, Card, Pay now, Finish checkout |
 | Plans | the public plans; **Choose** subscribes, or changes the plan |
 | Invoices | the tenant's invoices: Open and Pay |
+| Buy AI credits | only with `panels.CreditPacks` (section 6) |
 
 These are ordinary resources, so the Flutter admin gets them too.
 
-## 6. Events
+## 6. Packs of AI credits
+
+`Billing.SellCredits(meter)` sells the packs of a golaravel credits meter (`pkg/ai/credits`), whose accounts are the
+tenants. The packs and their prices are the meter's settings, which staff edit on gofilament's `aicredits` screens.
+
+```go
+sales := billing.SellCredits(meter)
+panel.Resource(panels.CreditPacks(billing, sales, panels.CustomerOptions{}, nil))
+```
+
+- **Buy** issues an ordinary invoice, with the platform's tax, that shows on every invoice screen. The credits are added
+  when it is paid, by a pay link or a recorded bank transfer, and only once.
+- A pack without a price in the customer's currency isn't offered.
+- Buying the same pack again returns the unpaid order. If staff changed the pack since, the old order is voided.
+- `CancelOrder` voids an unpaid order.
+- `Settle` adds the credits of a paid order that were missed. The screen calls it.
+- A credit note doesn't take credits back. Do that with an adjustment on the meter.
+
+To sell credits by the month, make an add-on with a feature that your meter's `Free` reads.
+
+## 7. Events
 
 On `Options.Events`, with payload `saas.Event{Subscription, From, InvoiceID, Reason}`:
 
@@ -198,7 +219,7 @@ On `Options.Events`, with payload `saas.Event{Subscription, From, InvoiceID, Rea
 | `saas.subscription.plan_changed` | a plan change applied, or was scheduled |
 | `saas.subscription.payment_failed` | a charge failed: send the "update your card" email with `CardLink` |
 
-## 7. Testing
+## 8. Testing
 
 Everything runs against golaravel's test gateway with no account:
 

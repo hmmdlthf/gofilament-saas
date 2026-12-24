@@ -27,22 +27,7 @@ type CustomerOptions struct {
 	NavigationGroup string
 }
 
-// CustomerResources are the tenant's billing screens.
-type CustomerResources struct {
-	Subscription *filament.BaseResource[*SubscriptionRow]
-	Plans        *filament.BaseResource[*PlanChoiceRow]
-	Addons       *filament.BaseResource[*CustomerAddonRow]
-	Invoices     *filament.BaseResource[*InvoiceRow]
-}
-
-// Customer adds the billing screens to the tenants' own panel: their
-// subscription (change plan, cancel, keep, pay, card), the plans they can
-// choose, and their invoices.
-func Customer(p *filament.Panel, b *saas.Billing, opts ...CustomerOptions) CustomerResources {
-	var o CustomerOptions
-	if len(opts) > 0 {
-		o = opts[0]
-	}
+func (o CustomerOptions) defaults() CustomerOptions {
 	if o.TenantOf == nil {
 		o.TenantOf = func(ctx *filament.Context) string { return ctx.Tenant() }
 	}
@@ -60,6 +45,26 @@ func Customer(p *filament.Panel, b *saas.Billing, opts ...CustomerOptions) Custo
 			return c
 		}
 	}
+	return o
+}
+
+// CustomerResources are the tenant's billing screens.
+type CustomerResources struct {
+	Subscription *filament.BaseResource[*SubscriptionRow]
+	Plans        *filament.BaseResource[*PlanChoiceRow]
+	Addons       *filament.BaseResource[*CustomerAddonRow]
+	Invoices     *filament.BaseResource[*InvoiceRow]
+}
+
+// Customer adds the billing screens to the tenants' own panel: their
+// subscription (change plan, cancel, keep, pay, card), the plans they can
+// choose, and their invoices.
+func Customer(p *filament.Panel, b *saas.Billing, opts ...CustomerOptions) CustomerResources {
+	var o CustomerOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	o = o.defaults()
 	group := payment.Pick(o.NavigationGroup, "Billing")
 	r := CustomerResources{Subscription: mySubscription(b, o, group), Plans: planChoices(b, o, group),
 		Addons: addonChoices(b, o, group), Invoices: InvoicesResource(b, o.TenantOf).NavigationGroup(group)}
