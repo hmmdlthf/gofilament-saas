@@ -22,7 +22,7 @@ func (b *Billing) startGateway(ctx context.Context, s *Subscription, c *Customer
 		interval = payment.Year
 	}
 	ps, err := b.payments.Subscribe(pctx(ctx), payment.Pick(price.GatewayID, b.gateway), payment.SubscriptionRequest{
-		Reference: s.ID, Amount: price.total(q), Currency: price.Currency, Interval: interval,
+		Reference: s.ID, Amount: totalOf(price, q), Currency: price.Currency, Interval: interval,
 		IntervalCount: max(price.IntervalCount, 1), Description: plan.Name, CustomerRef: c.ID,
 		Customer:   payment.Customer{FirstName: c.Name, Email: c.Email},
 		SuccessURL: successURL, CancelURL: cancelURL,

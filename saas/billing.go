@@ -368,7 +368,7 @@ func (b *Billing) Customers(ctx context.Context, q CustomerQuery) ([]*Customer, 
 	return b.store.Customers(ctx, q)
 }
 
-func (c *Customer) party() invoice.Party {
+func partyOf(c *Customer) invoice.Party {
 	return invoice.Party{ID: c.TenantID, Name: payment.Pick(c.Name, c.TenantID), Email: c.Email, Address: c.Address,
 		TaxID: c.TaxID, Country: c.Country}
 }
@@ -394,23 +394,6 @@ func (b *Billing) SaveCard(ctx context.Context, customerID, gatewayID, successUR
 }
 
 // ---- subscriptions --------------------------------------------------------------
-
-// SubscribeRequest starts a subscription.
-type SubscribeRequest struct {
-	PriceID  string
-	Addons   []string
-	Quantity int // seats, for per-seat prices; default 1
-	// TrialDays overrides the plan's trial (nil uses the plan's; 0 none).
-	// Gateway-run subscriptions don't have trials.
-	TrialDays *int
-	// SuccessURL and CancelURL are where a gateway checkout returns.
-	SuccessURL string
-	CancelURL  string
-	Meta       map[string]string
-	// BilledTo makes the subscription partner-billed (see
-	// Subscription.BilledTo). Gateway-run prices can't be.
-	BilledTo string
-}
 
 // Subscribe subscribes a customer to a price. A customer has one live
 // subscription at a time; change it with ChangePlan.
@@ -536,7 +519,7 @@ func advance(t time.Time, p *Price) time.Time {
 	return t.AddDate(0, n, 0)
 }
 
-func (p *Price) total(qty int) int64 {
+func totalOf(p *Price, qty int) int64 {
 	if p.PerSeat {
 		return p.Amount * int64(max(qty, 1))
 	}
@@ -684,7 +667,7 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 		c = fresh
 	}
 	draft, err := b.invoices.CreateDraft(ictx(ctx), invoice.Invoice{IssuerID: b.issuer, Currency: s.Currency,
-		Customer: c.party(), Ref: ref, Lines: lines, Notes: b.priceNote(ctx, s),
+		Customer: partyOf(c), Ref: ref, Lines: lines, Notes: b.priceNote(ctx, s),
 		Meta: map[string]string{"saas_subscription": s.ID, "saas_customer": c.ID}})
 	if err != nil {
 		return nil, err
@@ -841,17 +824,6 @@ func (b *Billing) paymentFailedBy(ctx context.Context, subID, reason, paymentID 
 
 // ---- plan changes ---------------------------------------------------------------
 
-// ChangeRequest changes a subscription's plan or seats.
-type ChangeRequest struct {
-	PriceID  string // empty keeps the price (a seat change)
-	Quantity int    // 0 keeps the quantity
-	// AtPeriodEnd schedules the change for the next renewal instead of now.
-	// Downgrades default to it.
-	AtPeriodEnd *bool
-	SuccessURL  string
-	CancelURL   string
-}
-
 // ChangePlan moves a subscription to another price or seat count.
 //
 // For card-billed subscriptions an upgrade happens now: the unused time on
@@ -906,7 +878,7 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 	now := b.now()
 	old, oldOver, oldOK := b.priced(ctx, s, old, now)
 	next, nextOver, nextOK := b.priced(ctx, s, next, now)
-	oldTotal, newTotal := old.total(s.Quantity), next.total(qty)
+	oldTotal, newTotal := totalOf(old, s.Quantity), totalOf(next, qty)
 	sameInterval := old.Interval == next.Interval && max(old.IntervalCount, 1) == max(next.IntervalCount, 1)
 	later := newTotal < oldTotal && sameInterval // downgrades wait by default
 	if req.AtPeriodEnd != nil {

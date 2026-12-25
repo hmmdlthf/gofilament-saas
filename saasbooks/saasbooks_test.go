@@ -18,7 +18,7 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/payment"
 	_ "github.com/mattn/go-sqlite3"
 
-	"github.com/golaravel/gofilament-saas/partners"
+	"github.com/golaravel/gofilament-affiliates/partners"
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/gofilament-saas/saasbooks"
 )

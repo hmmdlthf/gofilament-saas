@@ -128,7 +128,7 @@ func (s *CreditSales) Buy(ctx context.Context, tenant, pack string) (*invoice.In
 		line.Tax = s.b.tax(ctx, c)
 	}
 	draft, err := s.b.invoices.CreateDraft(ictx(ctx), invoice.Invoice{IssuerID: s.b.issuer, Currency: o.Currency,
-		Customer: c.party(), Ref: creditRef(tenant), Lines: []invoice.Line{line},
+		Customer: partyOf(c), Ref: creditRef(tenant), Lines: []invoice.Line{line},
 		Meta: map[string]string{"saas_customer": c.ID, metaPack: o.Key, metaCredits: amount}})
 	if err != nil {
 		return nil, err

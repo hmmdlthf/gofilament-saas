@@ -72,7 +72,7 @@ func (b *Billing) BuyAddon(ctx context.Context, tenant, key string) (*invoice.In
 		line.Tax = b.tax(ctx, c)
 	}
 	draft, err := b.invoices.CreateDraft(ictx(ctx), invoice.Invoice{IssuerID: b.issuer, Currency: s.Currency,
-		Customer: c.party(), Ref: addonRef(tenant, key), Lines: []invoice.Line{line},
+		Customer: partyOf(c), Ref: addonRef(tenant, key), Lines: []invoice.Line{line},
 		Meta: map[string]string{"saas_customer": c.ID, metaAddon: key}})
 	if err != nil {
 		return nil, err
