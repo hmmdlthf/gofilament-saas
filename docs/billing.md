@@ -178,6 +178,17 @@ The customer screens and the admin screens show them. Put them in emails too.
 | Invoices | every customer invoice; Open, Pay link, Record payment (bank transfer), Void, Credit note |
 | Payments to confirm | only with `Options.Proofs` (section 7): the payments customers reported; Open receipt, Confirm, Reject; badge for those waiting |
 
+An app with a tenant screen of its own can show all this per tenant instead of on separate Customers and Subscriptions
+screens. The screen's record ids must be the tenant keys billing uses:
+
+```go
+tenants.Relations(append([]filament.RelationManager{users}, panels.TenantTabs(billing)...)...)
+panels.Admin(central, billing, panels.AdminOptions{OnTenant: true})
+```
+
+The tabs are **Subscription** (Add starts one), **Invoices** and **Billing contact**. Who may change them follows the right to edit
+the tenant. `panels.TenantPlan` gives the plan and what happens next for a column of the tenants list.
+
 **`panels.Customer(panel, billing)`**, for tenants, in their own panel (the tenant is `ctx.Tenant()`):
 
 | Screen | What it does |
