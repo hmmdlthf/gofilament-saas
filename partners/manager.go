@@ -75,6 +75,11 @@ type Options struct {
 	// AccessRoles are the customer panel's roles partners may ask for in a
 	// delegated access request (role name → label); empty allows any.
 	AccessRoles map[string]string
+	// NewCustomerAccess is the access a reseller has, from the start, to the
+	// panel of a customer it creates, to set it up: nobody is there yet to
+	// approve a request. The customer sees it on "Your partner" and can end
+	// it at any time. nil: resellers ask for access there as everywhere.
+	NewCustomerAccess *NewCustomerAccess
 	// CardGatewayID is the gateway partners save cards with; default
 	// billing's gateway.
 	CardGatewayID string
@@ -127,6 +132,7 @@ type Manager struct {
 	statementTax      func(ctx context.Context, buyer *Partner) *invoice.Tax
 	cardGateway       string
 	accessRoles       map[string]string
+	newAccess         *NewCustomerAccess
 	lookupTXT         func(ctx context.Context, name string) ([]string, error)
 	brandDisk         string
 	domains           DomainProvisioner
@@ -145,11 +151,19 @@ func New(opts Options) (*Manager, error) {
 	if (opts.Config.Agents || opts.Config.Resellers) && (opts.Billing == nil || opts.Ledger == nil) {
 		return nil, fmt.Errorf("%w: agents and resellers need Billing and Ledger", ErrInvalid)
 	}
+	if a := opts.NewCustomerAccess; a != nil {
+		if a.Role == "" || a.Days <= 0 {
+			return nil, fmt.Errorf("%w: NewCustomerAccess needs a role and days", ErrInvalid)
+		}
+		if _, ok := opts.AccessRoles[a.Role]; len(opts.AccessRoles) > 0 && !ok {
+			return nil, fmt.Errorf("%w: NewCustomerAccess role %q is not one of AccessRoles", ErrInvalid, a.Role)
+		}
+	}
 	m := &Manager{store: opts.Store, cfg: opts.Config, billing: opts.Billing, ledger: opts.Ledger, payments: opts.Payments,
 		baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(payment.Pick(opts.Prefix, "/partners"), "/"),
 		landing: opts.LandingURL, cookie: payment.Pick(opts.CookieName, "partner_ref"), provision: opts.ProvisionTenant,
 		archive: opts.Archive, provisionCustomer: opts.ProvisionCustomer, customerURL: opts.CustomerURL, linkKey: opts.LinkKey, customerTax: opts.CustomerTax, statementTax: opts.StatementTax,
-		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, lookupTXT: opts.LookupTXT, hosts: &hostCache{},
+		cardGateway: opts.CardGatewayID, accessRoles: opts.AccessRoles, newAccess: opts.NewCustomerAccess, lookupTXT: opts.LookupTXT, hosts: &hostCache{},
 		brandDisk: payment.Pick(opts.BrandDisk, "public"), domains: opts.Domains, domainTarget: opts.DomainTarget, renderApplyFn: opts.RenderApply, inviteTTL: time.Duration(max(opts.InviteDays, 0)) * 24 * time.Hour, now: opts.Now, log: opts.Logger}
 	if m.inviteTTL == 0 {
 		m.inviteTTL = 14 * 24 * time.Hour

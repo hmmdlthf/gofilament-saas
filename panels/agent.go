@@ -29,13 +29,18 @@ type AgentOptions struct {
 	NavigationGroup string
 	// OpenCustomer builds the link that opens a customer's panel with a
 	// delegated access token (what DelegatedAccess returns). Without it
-	// resellers can ask for access but not open the panel.
+	// resellers can ask for access but not open the panel. "" for a token
+	// whose role has no panel to open.
 	OpenCustomer func(token string) string
 	// ShareMessage goes with a referral link when the agent shares it,
 	// e.g. "Try Acme free for 14 days".
 	ShareMessage string
 	// ShareText is the referral links widget's description.
 	ShareText string
+	// AI is what AI apps need to read and change the brand screens
+	// ("partner-brand", "reseller-brands") through the panel's connector:
+	// what the provider (ResellerTools, DistributorTools) gets.
+	AI ToolOptions
 }
 
 // AgentResources are an agent's (or any partner's) own screens.

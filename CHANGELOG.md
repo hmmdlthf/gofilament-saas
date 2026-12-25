@@ -6,6 +6,14 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 
 ### Added
 - **Accounting (`saasbooks`)**: journal entries for everything the SaaS earns and pays (invoices, payments, refunds, partner earnings and payouts, prepaid balances, the AI provider's cost by day), and books for every agent, reseller and distributor. See `docs/accounting.md`.
+- **AI apps can manage partners' accounts** ([docs/ai-tools.md](docs/ai-tools.md)). `ResellerTools`: create and invite customers, see
+  the plans, order, change, cancel and keep a customer's plan, ask for access and end it. `DistributorTools`: invite
+  resellers and follow or withdraw the invitations. They need AI change on `ToolOptions.Change`; plan changes are
+  confirmed first. `ToolOptions.EmailOff` refuses what needs an email while the app can't send one.
+- The brand screens work for AI apps too (`partner_brand_*`, `AgentOptions.AI`).
+- **Reseller brands** (`reseller-brands`): distributors set their resellers' brands for them, in the panel and through AI apps.
+- `partners.Options.NewCustomerAccess`: a reseller can work in the panel of a customer it creates, for some days, with
+  one role. The customer sees it on *Your partner* and can end it.
 - **One-time add-ons**: an add-on with a price paid once (`AddonPrice.Once`, "One-time price" on the platform). Customers
   buy it under Add-ons with an ordinary invoice, and own it as soon as that is paid: it stays through renewals, plan
   changes and new subscriptions. `Billing.BuyAddon`, `AddonOrder`, `CancelAddonOrder`, `Addon.OneTime` and
