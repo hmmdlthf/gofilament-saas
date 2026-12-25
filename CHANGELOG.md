@@ -5,6 +5,22 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+<<<<<<< HEAD
+=======
+- **Accounting (`saasbooks`)**: journal entries for everything the SaaS earns and pays (invoices, payments, refunds, partner earnings and payouts, prepaid balances, the AI provider's cost by day), and books for every agent, reseller and distributor. See `docs/accounting.md`.
+- **AI apps can manage partners' accounts** ([docs/ai-tools.md](docs/ai-tools.md)). `ResellerTools`: create and invite customers, see
+  the plans, order, change, cancel and keep a customer's plan, ask for access and end it. `DistributorTools`: invite
+  resellers and follow or withdraw the invitations. They need AI change on `ToolOptions.Change`; plan changes are
+  confirmed first. `ToolOptions.EmailOff` refuses what needs an email while the app can't send one.
+- The brand screens work for AI apps too (`partner_brand_*`, `AgentOptions.AI`).
+- **Reseller brands** (`reseller-brands`): distributors set their resellers' brands for them, in the panel and through AI apps.
+- `partners.Options.NewCustomerAccess`: a reseller can work in the panel of a customer it creates, for some days, with
+  one role. The customer sees it on *Your partner* and can end it.
+- The agent, reseller and distributor panels have a *Workflow* screen: the partner's work as blocks of tasks joined by
+  arrows, each opening its screen. `AgentMap`, `ResellerMap` and `DistributorMap` return the maps. Declare one with
+  blocks of your own added (`Panel.WorkflowMap`) before `Agent`, `Reseller` or `Distributor` and it is used instead.
+  Panels with `AgentOptions.NavigationGroup` don't get it.
+>>>>>>> origin/main
 - **Payments customers report** (`saas.Options.Proofs`, golaravel's `pkg/invoice/proofs`): a bank transfer the customer
   made, with the amount, the reference and photos or PDFs of the receipts, as many as an invoice needs. Staff get
   *Payments to confirm*, with the number waiting in the menu, and a *Payments sent* tab on each invoice, with Confirm and
