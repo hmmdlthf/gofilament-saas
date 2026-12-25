@@ -95,7 +95,7 @@ func proofActions(m *proofs.Manager, may func(ctx context.Context) bool) []*tabl
 		if i > 0 {
 			label += " " + strconv.Itoa(i+1)
 		}
-		acts = append(acts, tables.Action[*ProofRow]("receipt_"+strconv.Itoa(i+1)).Label(label).Icon("heroicon-paper-clip").
+		acts = append(acts, tables.Action[*ProofRow]("receipt_"+strconv.Itoa(i+1)).Label(label).Icon("heroicon-photo").
 			Visible(func(r *ProofRow) bool { return len(r.Receipts) > i }).
 			URL(func(r *ProofRow) string {
 				if len(r.Receipts) <= i {
@@ -232,7 +232,7 @@ func PaymentsResource(b *saas.Billing) *filament.BaseResource[*ProofRow] {
 			tables.TextColumn[*ProofRow]("reference").Label("Reference").Copyable().Searchable(),
 			tables.BadgeColumn[*ProofRow]("status").Label("Status").Labels(proofLabels).Colors(proofColors),
 			tables.TextColumn[*ProofRow]("submitted").Label("Sent"),
-			tables.TextColumn[*ProofRow]("reason").Label("Why rejected").Toggleable(),
+			tables.TextColumn[*ProofRow]("reason").Label("Why rejected").Toggleable().ToggledHiddenByDefault(),
 		).Filters(
 			tables.SelectFilter("status").Label("Status").Options(proofLabels),
 		).Actions(append([]*tables.TableAction[*ProofRow]{tables.ViewAction[*ProofRow]()}, proofActions(m, mayFor(res))...)...)
