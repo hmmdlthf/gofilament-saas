@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,9 @@ type Options struct {
 	// InvoiceDays is how long invoice-collected subscriptions have to pay
 	// (the invoice's due date); default 14.
 	InvoiceDays int
+	// OfferNotices are the days before an offer price ends when
+	// EventOfferEnding fires; default 30 and 7.
+	OfferNotices []int
 	// Events receives billing events and is where Billing listens for
 	// payment and invoice events. Pass the dispatcher the payment and
 	// invoice managers use; default the global one (pkg/events).
@@ -96,6 +100,11 @@ type Billing struct {
 	orders        sync.Mutex // one BuyAddon at a time
 	// pricer overrides what subscriptions pay (UsePricer).
 	pricer PriceFunc
+	// notices are Options.OfferNotices, longest first; noticesAt is when
+	// they were last looked for.
+	notices   []int
+	noticeMu  sync.Mutex
+	noticesAt time.Time
 }
 
 // BeforeRenewal registers fn to run before each renewal, with the
@@ -121,6 +130,11 @@ func New(opts Options) (*Billing, error) {
 	if len(b.dunning) == 0 {
 		b.dunning = []time.Duration{24 * time.Hour, 72 * time.Hour, 120 * time.Hour}
 	}
+	b.notices = slices.Clone(opts.OfferNotices)
+	if len(b.notices) == 0 {
+		b.notices = []int{30, 7}
+	}
+	slices.SortFunc(b.notices, func(x, y int) int { return y - x })
 	if b.invDays <= 0 {
 		b.invDays = 14
 	}
@@ -431,8 +445,17 @@ func (b *Billing) Subscribe(ctx context.Context, customerID string, req Subscrib
 		return nil, err
 	}
 	now := b.now()
+	var offer *SubscriptionOffer
+	if req.OfferID != "" {
+		if req.BilledTo != "" || price.Collection == CollectGateway {
+			return nil, fmt.Errorf("%w: a subscription billed by a partner or run by a gateway can't have an offer", ErrInvalid)
+		}
+		if offer, err = b.takeOffer(ctx, req.OfferID, price, req.OfferSeen, now.AddDate(0, 0, max(trial, 0)), false); err != nil {
+			return nil, err
+		}
+	}
 	s := &Subscription{ID: newID("sub"), CustomerID: c.ID, TenantID: c.TenantID, PlanID: plan.ID, PriceID: price.ID,
-		Addons: addons, Quantity: req.Quantity, Collection: price.Collection, Currency: price.Currency, Meta: req.Meta, BilledTo: req.BilledTo,
+		Addons: addons, Quantity: req.Quantity, Collection: price.Collection, Currency: price.Currency, Meta: req.Meta, BilledTo: req.BilledTo, Offer: offer,
 		CreatedAt: now, UpdatedAt: now}
 	if s.BilledTo != "" {
 		if price.Collection == CollectGateway {
@@ -465,6 +488,9 @@ func (b *Billing) Subscribe(ctx context.Context, customerID string, req Subscrib
 		}
 	}
 	if err := b.store.CreateSubscription(ctx, s); err != nil {
+		if offer != nil {
+			b.releaseOffer(ctx, offer.OfferID)
+		}
 		return nil, err
 	}
 	b.fire(s, "", "")
@@ -614,6 +640,10 @@ func (b *Billing) periodInvoice(ctx context.Context, s *Subscription, c *Custome
 	if price.Amount == 0 {
 		lines[0].UnitAmount, lines[0].Amount = 0, 0
 		lines[0].Quantity = 1
+	}
+	if off := b.moneyOff(ctx, s, price, overridden, qty, from); off > 0 {
+		lines[0].Description += " (" + s.Offer.Name + ")"
+		lines[0].Discount = off
 	}
 	lines[0] = costLine(lines[0], lines[0].UnitAmount*lines[0].Quantity, over, overridden)
 	lines = append(lines, b.subscriptionAddonLines(ctx, s, plan, price, from, to, tax)...)
@@ -879,7 +909,7 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 	old, oldOver, oldOK := b.priced(ctx, s, old, now)
 	next, nextOver, nextOK := b.priced(ctx, s, next, now)
 	oldTotal, newTotal := totalOf(old, s.Quantity), totalOf(next, qty)
-	sameInterval := old.Interval == next.Interval && max(old.IntervalCount, 1) == max(next.IntervalCount, 1)
+	sameInterval := sameEvery(old, next)
 	later := newTotal < oldTotal && sameInterval // downgrades wait by default
 	if req.AtPeriodEnd != nil {
 		later = *req.AtPeriodEnd
@@ -910,6 +940,12 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 		}
 		return s, err
 	}
+
+	// up or down goes by the normal prices; the money by what an offer makes
+	// of them, as at the start of the period being changed
+	oldTotal -= b.moneyOff(ctx, s, old, oldOK, s.Quantity, s.CurrentPeriodStart)
+	newTotal -= b.moneyOff(ctx, s, next, nextOK, qty, s.CurrentPeriodStart)
+	leaves := b.leavesOffer(ctx, s, next)
 
 	// prorate the rest of the current period
 	span := s.CurrentPeriodEnd.Sub(s.CurrentPeriodStart).Seconds()
@@ -974,6 +1010,9 @@ func (b *Billing) ChangePlan(ctx context.Context, subID string, req ChangeReques
 	s, err = b.change(ctx, s.ID, "plan_changed", func(s *Subscription) error {
 		s.PlanID, s.PriceID, s.Quantity, s.PendingPriceID, s.PendingQuantity = next.PlanID, next.ID, qty, "", 0
 		s.CurrentPeriodStart, s.CurrentPeriodEnd = periodStart, periodEnd
+		if leaves {
+			s.Offer = nil
+		}
 		return nil
 	})
 	if err != nil {
@@ -1109,6 +1148,7 @@ func (b *Billing) Resume(ctx context.Context, subID string) (*Subscription, erro
 // every few minutes from a scheduler; concurrent runs don't bill twice.
 func (b *Billing) RunDue(ctx context.Context) (int, error) {
 	now := b.now()
+	b.offerNotices(ctx, now)
 	list, err := b.store.DueSubscriptions(ctx, now, 500)
 	if err != nil {
 		return 0, err
@@ -1211,6 +1251,7 @@ func (b *Billing) renew(ctx context.Context, s *Subscription) (*Subscription, er
 	}); err != nil || !claimed {
 		return s, err
 	}
+	leaves := b.leavesOffer(ctx, s, price)
 	var inv *invoice.Invoice
 	if s.BilledTo == "" {
 		if inv, err = b.periodInvoice(ctx, s, c, price, plan, qty, from, to, nil); err != nil {
@@ -1228,6 +1269,9 @@ func (b *Billing) renew(ctx context.Context, s *Subscription) (*Subscription, er
 		delete(s.Meta, "renewing_at")
 		s.PlanID, s.PriceID, s.Quantity, s.PendingPriceID, s.PendingQuantity = plan.ID, price.ID, qty, "", 0
 		s.CurrentPeriodStart, s.CurrentPeriodEnd = from, to
+		if leaves {
+			s.Offer = nil
+		}
 		if s.Status == Trialing {
 			s.Status = Active
 		}

@@ -4,7 +4,7 @@ go 1.26.0
 
 replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.95.1-0.20261225141041-dc715160f3e9
 
-replace github.com/golaravel/gofilament-affiliates => github.com/hmmdlthf/gofilament-affiliates v0.7.1-0.20261225141716-1b12767b64c1
+replace github.com/golaravel/gofilament-affiliates => github.com/hmmdlthf/gofilament-affiliates v0.7.1-0.20261225191928-605443188d46
 
 require (
 	github.com/go-sql-driver/mysql v1.11.0

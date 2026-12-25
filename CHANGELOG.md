@@ -5,6 +5,10 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Limited-time offers**: a lower price for new subscriptions for some months, closing at one moment for everyone that
+  staff choose and can extend. *Offers* screen, `Billing.SaveOffer`, `LiveOffers`, `SetOfferEnd`, `PauseOffer`,
+  `CheckOffer`, `GiveOffer`, `EndOffer`, `OfferPrice`, `SubscribeRequest.OfferID` and `EventOfferEnding`. The store has a
+  new table, `saas_offers`; a `Store` of your own needs the offer methods. MRR counts the offer price.
 - **A tenant's billing on the app's own tenant screen**: `panels.TenantTabs` gives its Subscription, Invoices and Billing
   contact tabs, with every action of the separate screens, and `panels.TenantPlan` its plan for a column of the list.
   `AdminOptions{OnTenant: true}` leaves out the Customers and Subscriptions screens they replace.

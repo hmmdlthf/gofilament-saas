@@ -90,6 +90,33 @@ needs a live subscription to use it. A plan that already has the add-on's featur
 
 Staff can give one away: add it to the subscription's add-ons. A credit note doesn't take a bought add-on back.
 
+### Limited-time offers
+
+An offer is a lower price for new customers that lasts some months: "LKR 1,500 a month for a year, if you sign up by
+Friday". Staff make them on the **Offers** screen, or your app does:
+
+```go
+offer, _ := billing.SaveOffer(ctx, &saas.Offer{Key: "christmas", Name: "Christmas offer", Months: 12, Public: true,
+	EndsAt: friday, Deals: []saas.OfferDeal{{PriceID: monthly.ID, Kind: saas.DealPrice, Value: 150000}}})
+billing.LiveOffers(ctx)                                  // the public ones open now, for a pricing page
+billing.SetOfferEnd(ctx, offer.ID, friday.Add(24*time.Hour)) // extend it, also after it closed
+sub, err := billing.Subscribe(ctx, customer.ID, saas.SubscribeRequest{PriceID: monthly.ID, OfferID: offer.ID})
+```
+
+- **One closing time for everyone** (`EndsAt`). `Subscribe` refuses a closed, paused or full offer with `ErrOffer`.
+  Pass `OfferSeen`, when the customer opened your form, to accept a form sent just after closing. Only pass a time your
+  server signed.
+- **The subscription keeps a copy** (`Subscription.Offer`). Changing, extending or closing the offer never changes what
+  someone already has.
+- **The months count from the first bill**, after a trial. A period that starts within them gets the offer price; the
+  bill shows the normal price and the discount on its line. So a yearly price gets it on its first bill.
+- Only the plan's price is lowered, not add-ons or setup fees. Prices a gateway runs can't be in an offer.
+- Subscriptions billed to a partner and those `UsePricer` prices don't get it. Commissions follow what the customer pays.
+- Changing to another plan in the offer uses that plan's offer price, and a plan outside it is at its normal price.
+  Moving between monthly and yearly after the first offer bill ends the offer.
+- `EventOfferEnding` fires 30 and 7 days before the price goes back to normal (`Options.OfferNotices`): email the customer.
+- Staff can give an offer to an existing subscription, from its next bill (`GiveOffer`), and end one (`EndOffer`).
+
 ### How a price is collected
 
 | `Collection` | How | Plan changes | Trials |
@@ -173,8 +200,9 @@ The customer screens and the admin screens show them. Put them in emails too.
 | Dashboard | MRR per currency, paying subscriptions, trials, past due, and churn and new subscriptions over 30 days |
 | Plans | name, key, visibility, trial, and a field per feature |
 | Prices | plan, currency, amount, interval, per seat, how it's collected and by which gateway; Archive and Restore |
+| Offers | limited-time prices: plans, months, opening and closing time, limit; Extend, Pause, Resume, Close now |
 | Customers | details, plan and status, card on file, credit and card link, with Subscriptions and Invoices tabs |
-| Subscriptions | subscribe a customer; Change plan, Cancel (now or at period end), Keep, Retry payment, pay and checkout links; badge for past due |
+| Subscriptions | subscribe a customer; Change plan, Cancel (now or at period end), Keep, Retry payment, Give an offer, End the offer, pay and checkout links; badge for past due |
 | Invoices | every customer invoice; Open, Pay link, Record payment (bank transfer), Void, Credit note |
 | Payments to confirm | only with `Options.Proofs` (section 7): the payments customers reported; Open receipt, Confirm, Reject; badge for those waiting |
 
@@ -185,6 +213,8 @@ screens. The screen's record ids must be the tenant keys billing uses:
 tenants.Relations(append([]filament.RelationManager{users}, panels.TenantTabs(billing)...)...)
 panels.Admin(central, billing, panels.AdminOptions{OnTenant: true})
 ```
+
+`AdminOptions.Location` is the time zone offers' times are shown in, and `OfferLink` the sign-up link staff can copy.
 
 The tabs are **Subscription** (Add starts one), **Invoices** and **Billing contact**. Who may change them follows the right to edit
 the tenant. `panels.TenantPlan` gives the plan and what happens next for a column of the tenants list.
@@ -244,7 +274,7 @@ Your pay page takes the customer's form and calls `billing.Proofs().Submit(saas.
 
 ## 8. Events
 
-On `Options.Events`, with payload `saas.Event{Subscription, From, InvoiceID, Reason}`:
+On `Options.Events`, with payload `saas.Event{Subscription, From, InvoiceID, Reason, At}`:
 
 | Event | When |
 |---|---|
@@ -252,6 +282,7 @@ On `Options.Events`, with payload `saas.Event{Subscription, From, InvoiceID, Rea
 | `saas.subscription.renewed` | a period was paid |
 | `saas.subscription.plan_changed` | a plan change applied, or was scheduled |
 | `saas.subscription.payment_failed` | a charge failed: send the "update your card" email with `CardLink` |
+| `saas.offer.ending` | an offer price ends soon: `At` is when, `Reason` the days left |
 
 ## 9. Testing
 
