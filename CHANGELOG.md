@@ -5,6 +5,9 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Money off a tenant's next invoices**: `Billing.AddCredit(ctx, tenant, currency, amount, key, note)`. It comes off
+  subscription invoices as *Account credit*, what one invoice doesn't use stays for the next, and the same key never adds
+  it twice.
 - **A tenant's billing on the app's own tenant screen**: `panels.TenantTabs` gives its Subscription, Invoices and Billing
   contact tabs, with every action of the separate screens, and `panels.TenantPlan` its plan for a column of the list.
   `AdminOptions{OnTenant: true}` leaves out the Customers and Subscriptions screens they replace.
