@@ -5,6 +5,10 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Partners choose how panels look.** `AgentOptions.Themes` adds *Themes* to the agent, reseller and distributor
+  panels (gofilament's `pkg/panelthemes`): a ready-made theme, one of their own, or one an AI writes. Distributors
+  also choose the look of their resellers' panels, and resellers of their customers' panels, for all of them or one
+  by one. `WhiteLabelOptions.Themes` shows the result; `Manager.AccountsAbove` says whose choices reach a tenant.
 - **One-time add-ons**: an add-on with a price paid once (`AddonPrice.Once`, "One-time price" on the platform). Customers
   buy it under Add-ons with an ordinary invoice, and own it as soon as that is paid: it stays through renewals, plan
   changes and new subscriptions. `Billing.BuyAddon`, `AddonOrder`, `CancelAddonOrder`, `Addon.OneTime` and

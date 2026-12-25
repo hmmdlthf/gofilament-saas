@@ -12,7 +12,8 @@ import (
 // Every partner screen has a place in its panel's side menu, and the menu
 // names no screen that is gone.
 func TestPartnerMenus(t *testing.T) {
-	m := newPartnerApp(t).m
+	a := newPartnerApp(t)
+	m, themes := a.m, a.themes
 	for name, add := range map[string]func(*filament.Panel, ...panels.AgentOptions){
 		"agent":       func(p *filament.Panel, o ...panels.AgentOptions) { panels.Agent(p, m, o...) },
 		"reseller":    func(p *filament.Panel, o ...panels.AgentOptions) { panels.Reseller(p, m, o...) },
@@ -20,7 +21,7 @@ func TestPartnerMenus(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := filament.NewPanel(name)
-			add(p)
+			add(p, panels.AgentOptions{Themes: themes})
 			var have []string
 			for _, r := range p.GetResources() {
 				have = append(have, r.Slug())

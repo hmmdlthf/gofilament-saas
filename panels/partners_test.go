@@ -33,6 +33,8 @@ type partnerApp struct {
 	m   *partners.Manager
 	b   *saas.Billing
 	inv *invoice.Manager
+	// themes are the screens to choose a panel's look
+	themes *panels.ThemeOptions
 }
 
 func newPartnerApp(t *testing.T) *partnerApp {
@@ -68,18 +70,20 @@ func newPartnerApp(t *testing.T) *partnerApp {
 	panels.PartnersAdmin(central, m)
 	partnerPanel := filament.NewPanel("partner").Path("/partner").TokenValidator(user).
 		Tenancy(&filament.TenantConfig{CanAccessTenant: func(*filament.Context, string) bool { return true }})
-	panels.Agent(partnerPanel, m)
+	themes := &panels.ThemeOptions{Themes: themeStore(t)}
+	panels.Agent(partnerPanel, m, panels.AgentOptions{Themes: themes})
 	tenancy := func() *filament.TenantConfig {
 		return &filament.TenantConfig{CanAccessTenant: func(*filament.Context, string) bool { return true }}
 	}
 	resellerPanel := filament.NewPanel("reseller").Path("/reseller").TokenValidator(user).Tenancy(tenancy())
-	panels.Reseller(resellerPanel, m)
+	panels.Reseller(resellerPanel, m, panels.AgentOptions{Themes: themes})
 	customerPanel := filament.NewPanel("app").Path("/app").TokenValidator(user).Tenancy(tenancy())
 	panels.CustomerPartner(customerPanel, m)
-	panels.WhiteLabel(customerPanel, m)
-	panels.WhiteLabel(resellerPanel, m, panels.WhiteLabelOptions{Partners: true})
+	panels.WhiteLabel(customerPanel, m, panels.WhiteLabelOptions{Themes: themes.Themes,
+		OwnTheme: func(ctx *filament.Context) bool { return ctx.Tenant() != "cust-lite" }})
+	panels.WhiteLabel(resellerPanel, m, panels.WhiteLabelOptions{Partners: true, Themes: themes.Themes})
 	distPanel := filament.NewPanel("dist").Path("/dist").TokenValidator(user).Tenancy(tenancy())
-	panels.Distributor(distPanel, m)
+	panels.Distributor(distPanel, m, panels.AgentOptions{Themes: themes})
 	app := golaravel.New()
 	m.Routes(app.Router)
 	for _, p := range []*filament.Panel{central, partnerPanel, resellerPanel, customerPanel, distPanel} {
@@ -87,7 +91,7 @@ func newPartnerApp(t *testing.T) *partnerApp {
 			t.Fatal(err)
 		}
 	}
-	return &partnerApp{app: app, m: m, b: b, inv: inv}
+	return &partnerApp{app: app, m: m, b: b, inv: inv, themes: themes}
 }
 
 func (a *partnerApp) call(t *testing.T, panel, tenant, method, path string, body any) (int, string) {

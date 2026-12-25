@@ -561,6 +561,23 @@ Resellers and distributors can replace the platform's brand with their own (*Bra
 - **Invoices.** The invoices a partner issues carry its brand name, logo and invoice footer: partner-billed resellers' invoices to their customers, and distributors' statements. These are updated when the brand changes, is blocked or is allowed.
 - **Requirements:** gofilament v1.59.0 or later, which brands the web pages per request.
 
+### Themes
+
+Partners can also choose how panels look: colours, dark mode, font, corners and spacing (gofilament's `pkg/panelthemes`).
+
+```go
+opts := panels.AgentOptions{Themes: &panels.ThemeOptions{Themes: themes, CanManage: isOwner, Write: writeWithAI, Changed: dropCachedBrands}}
+panels.Reseller(resellerPanel, m, opts)       // Themes, and Customer themes
+panels.Distributor(distributorPanel, m, opts) // Themes, and Reseller themes
+panels.Agent(agentPanel, m, opts)             // Themes, for the agent's own panel only
+
+panels.WhiteLabel(appPanel, m, panels.WhiteLabelOptions{Themes: themes, OwnTheme: planHasOwnColours})
+```
+
+- A customer's panel uses its own choice, else its reseller's, else the distributor's. A reseller's panel uses its own, else its distributor's.
+- Themes need no white-label tier: they change colours, not the platform's name. A suspended or terminated partner's choices, and those of one whose brand is blocked, reach nobody.
+- An app with its own `Panel.BrandUsing` asks `themes.Resolve(ctx, tenant, m.AccountsAbove(ctx, tenant)...)`.
+
 ## 12. Screens
 
 **Super admin** (`panels.PartnersAdmin`), group *Partners*:

@@ -293,6 +293,37 @@ func (m *Manager) BrandForPartnerTenant(ctx context.Context, orgTenant string) (
 	return m.brandOf(ctx, p)
 }
 
+// AccountsAbove are the orgs whose choice of theme reaches a tenant's panel,
+// nearest first: a customer's reseller and that reseller's distributor, or
+// a partner org's distributor. Agents, partners who are no longer live and
+// partners whose brand staff blocked are left out.
+func (m *Manager) AccountsAbove(ctx context.Context, tenantID string) []string {
+	if tenantID == "" {
+		return nil
+	}
+	next := ""
+	if p, err := m.PartnerByTenant(ctx, tenantID); err == nil {
+		next = p.ParentID
+	} else if a, err := m.AttributionFor(ctx, tenantID); err == nil && a.PartnerKind != Agent {
+		next = a.PartnerID
+	}
+	var out []string
+	for range 2 {
+		if next == "" {
+			break
+		}
+		p, err := m.Partner(ctx, next)
+		if err != nil {
+			break
+		}
+		if p.TenantID != "" && p.Status.Live() && (p.Brand == nil || !p.Brand.Blocked) {
+			out = append(out, p.TenantID)
+		}
+		next = p.ParentID
+	}
+	return out
+}
+
 // BrandForHost is the brand of a verified custom domain (port ignored), or
 // nil.
 func (m *Manager) BrandForHost(ctx context.Context, host string) (*Partner, *Brand) {
