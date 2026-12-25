@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament/pkg/filament"
@@ -87,6 +89,10 @@ func WhiteLabel(p *filament.Panel, m *partners.Manager, opts ...WhiteLabelOption
 type BrandRow struct {
 	ID string `json:"id"`
 	partners.Brand
+	PartnerName string `json:"partner_name,omitempty"`
+	// DNSRecords are the records an unverified domain still needs, as text
+	// for AI apps (people get the DomainSetup steps).
+	DNSRecords string `json:"dns_records,omitempty"`
 	State      string `json:"state"`
 	DomainText string `json:"domain_text"`
 	CNAME      string `json:"cname"`
@@ -97,7 +103,7 @@ type BrandRow struct {
 }
 
 func brandRow(ctx context.Context, m *partners.Manager, p *partners.Partner) *BrandRow {
-	r := &BrandRow{ID: p.ID, State: "In use"}
+	r := &BrandRow{ID: p.ID, PartnerName: p.Name, State: "In use"}
 	if p.Brand != nil {
 		r.Brand = *p.Brand
 		r.LogoFile, r.LogoDarkFile, r.FaviconFile = p.Brand.LogoPath, p.Brand.LogoDarkPath, p.Brand.FaviconPath
@@ -109,6 +115,13 @@ func brandRow(ctx context.Context, m *partners.Manager, p *partners.Partner) *Br
 	}
 	if t := m.DomainTarget(); r.Domain != "" && t != "" {
 		r.CNAME = r.Domain + " CNAME " + t
+	}
+	if r.Domain != "" && r.DomainVerifiedAt.IsZero() {
+		var lines []string
+		for _, rec := range m.DomainRecords(ctx, r.Domain, r.DomainToken) {
+			lines = append(lines, rec.Type+" "+rec.Name+" = "+rec.Value)
+		}
+		r.DNSRecords = strings.Join(lines, "; ")
 	}
 	switch {
 	case r.Domain == "":
@@ -125,38 +138,89 @@ func brandRow(ctx context.Context, m *partners.Manager, p *partners.Partner) *Br
 	return r
 }
 
+// brandScreen is a screen of partners' brands: the partner's own (myBrand),
+// or a distributor's resellers' (resellerBrands). Both change the brand
+// through one form, so a field added to it is on both, for people and AI
+// apps.
+type brandScreen struct {
+	slug, single, plural string
+	icon                 string
+	sort                 int
+	// partners are those whose brands the request may see and change.
+	partners func(ctx *filament.Context) ([]*partners.Partner, error)
+	// extra are columns before the brand's.
+	extra []tables.ColumnRenderer[*BrandRow]
+}
+
+// find is one of the screen's partners.
+func (s brandScreen) find(ctx *filament.Context, id string) (*partners.Partner, error) {
+	if ctx != nil {
+		list, err := s.partners(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range list {
+			if p.ID == id {
+				return p, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("record not found")
+}
+
 // myBrand is where a reseller or distributor sets its white-label brand.
 func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseResource[*BrandRow] {
-	mine := func(ctx context.Context) (*partners.Partner, error) {
-		fc := filament.FromContext(ctx)
-		if fc == nil {
-			return nil, errNoPartner
-		}
-		p, err := o.PartnerOf(fc)
-		if err != nil {
-			return nil, errNoPartner
-		}
-		return p, nil
-	}
-	res := filament.NewResource[*BrandRow]("partner-brand").
-		ModelName("Brand").PluralModelName("Brand").
-		NavigationGroup(group).NavigationIcon("heroicon-paint-brush").NavigationSort(10).
+	return brandResource(m, o, group, brandScreen{slug: "partner-brand", single: "Brand", plural: "Brand", icon: "heroicon-paint-brush", sort: 10,
+		partners: func(ctx *filament.Context) ([]*partners.Partner, error) {
+			p, err := o.PartnerOf(ctx)
+			if err != nil {
+				return nil, nil
+			}
+			return []*partners.Partner{p}, nil
+		}})
+}
+
+// resellerBrands is where a distributor sets its resellers' brands for them.
+func resellerBrands(m *partners.Manager, o AgentOptions, group string) *filament.BaseResource[*BrandRow] {
+	return brandResource(m, o, group, brandScreen{slug: "reseller-brands", single: "Reseller brand", plural: "Reseller brands",
+		icon: "heroicon-swatch", sort: 4,
+		partners: func(ctx *filament.Context) ([]*partners.Partner, error) {
+			d, err := o.PartnerOf(ctx)
+			if err != nil || d.Kind != partners.Distributor || !d.Status.Live() {
+				return nil, nil
+			}
+			return m.Resellers(ctx.GoContext(), d.ID)
+		},
+		extra: []tables.ColumnRenderer[*BrandRow]{tables.TextColumn[*BrandRow]("partner_name").Label("Reseller").Weight("bold")}})
+}
+
+func brandResource(m *partners.Manager, o AgentOptions, group string, s brandScreen) *filament.BaseResource[*BrandRow] {
+	res := filament.NewResource[*BrandRow](s.slug).
+		ModelName(s.single).PluralModelName(s.plural).
+		NavigationGroup(group).NavigationIcon(s.icon).NavigationSort(s.sort).
 		RecordID(func(r *BrandRow) string { return r.ID }).
 		CanCreate(func(*filament.Context) bool { return false }).
 		CanDelete(func(*filament.Context, *BrandRow) bool { return false }).
 		CanDeleteAny(func(*filament.Context) bool { return false })
+	// AI apps change what the form changes; images by address, as they can't
+	// upload to a form
+	read, change := o.AI.ability(s.slug+".viewAny"), o.AI.change(s.slug+".update")
+	res.MCP(filament.MCPPermission(read), filament.MCPUpdate(change), filament.MCPActions(change, "verify", "serve"),
+		filament.MCPFields("tagline", "logo_url", "logo_dark_url", "favicon_url", "font_family", "primary_color", "accent_color", "hide_powered_by",
+			"support_email", "support_phone", "email_from_name", "email_from_address", "invoice_footer", "dns_records"),
+		filament.MCPHidden("logo_file", "logo_dark_file", "favicon_file"))
 	res.Table(func(t *tables.Table[*BrandRow]) *tables.Table[*BrandRow] {
-		return t.Columns(
+		return t.Columns(append(slices.Clone(s.extra),
 			tables.TextColumn[*BrandRow]("name").Label("Brand").Weight("bold"),
 			tables.TextColumn[*BrandRow]("state").Label("State"),
 			tables.TextColumn[*BrandRow]("domain").Label("Domain"),
 			tables.TextColumn[*BrandRow]("domain_text").Label(""),
-		).Actions(
+		)...).Actions(
 			tables.ViewAction[*BrandRow](), tables.EditAction[*BrandRow](),
 			tables.Action[*BrandRow]("serve").Label("Try again").Icon("heroicon-arrow-path").
 				Visible(func(r *BrandRow) bool { return r.DomainError != "" }).
 				Handle(func(ctx context.Context, r *BrandRow, _ map[string]any) error {
-					p, err := mine(ctx)
+					p, err := s.find(filament.FromContext(ctx), r.ID)
 					if err != nil {
 						return err
 					}
@@ -169,7 +233,7 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 			tables.Action[*BrandRow]("verify").Label("Verify domain").Icon("heroicon-check-badge").
 				Visible(func(r *BrandRow) bool { return r.Domain != "" && r.DomainVerifiedAt.IsZero() }).
 				Handle(func(ctx context.Context, r *BrandRow, _ map[string]any) error {
-					p, err := mine(ctx)
+					p, err := s.find(filament.FromContext(ctx), r.ID)
 					if err != nil {
 						return err
 					}
@@ -232,9 +296,9 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 		)
 	})
 	res.OnUpdate(func(ctx *filament.Context, id string, data map[string]any) error {
-		p, err := o.PartnerOf(ctx)
-		if err != nil || p.ID != id {
-			return fmt.Errorf("record not found")
+		p, err := s.find(ctx, id)
+		if err != nil {
+			return err
 		}
 		b := partners.Brand{}
 		if p.Brand != nil {
@@ -261,17 +325,21 @@ func myBrand(m *partners.Manager, o AgentOptions, group string) *filament.BaseRe
 		}
 		return nil
 	})
-	res.OnList(func(ctx *filament.Context, _, _, _ string, _, _ int, _ map[string]string) ([]*BrandRow, int, error) {
-		p, err := o.PartnerOf(ctx)
+	res.OnList(func(ctx *filament.Context, _, _, _ string, page, perPage int, _ map[string]string) ([]*BrandRow, int, error) {
+		list, err := s.partners(ctx)
 		if err != nil {
-			return nil, 0, nil
+			return nil, 0, err
 		}
-		return []*BrandRow{brandRow(ctx.GoContext(), m, p)}, 1, nil
+		rows := make([]*BrandRow, len(list))
+		for i, p := range list {
+			rows[i] = brandRow(ctx.GoContext(), m, p)
+		}
+		return pageOf(rows, page, perPage), len(rows), nil
 	})
 	res.OnFind(func(ctx *filament.Context, id string) (*BrandRow, error) {
-		p, err := o.PartnerOf(ctx)
-		if err != nil || p.ID != id {
-			return nil, fmt.Errorf("record not found")
+		p, err := s.find(ctx, id)
+		if err != nil {
+			return nil, err
 		}
 		return brandRow(ctx.GoContext(), m, p), nil
 	})

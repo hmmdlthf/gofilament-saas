@@ -15,9 +15,8 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
-// AI connector tools (gofilament Panel.MCP providers): read-only tools over
-// what the billing and partner screens show, for the panel each builder
-// fills. Give them to the panel's MCPOptions.Providers:
+// AI connector tools (gofilament Panel.MCP providers) over what the billing
+// and partner screens show and do, for the panel each builder fills. Give them to the panel's MCPOptions.Providers:
 //
 //	admin.MCP(filament.MCPOptions{..., Providers: []mcp.Provider{panels.AdminTools(b)}})
 //
@@ -25,8 +24,10 @@ import (
 // screen's "<slug>.viewAny") and an area (ToolOptions.Group, default the
 // screens' menu group), so AI permissions per role, workspace and
 // connection apply. They never return contact details, tax ids, card
-// details or signed pay and card links. Nothing here changes data: money
-// and access stay in the panels.
+// details or signed pay and card links. The billing tools are read-only.
+// Resellers and distributors also get tools that change data (mcp_manage.go):
+// they need AI change on ToolOptions.Change, and those that cost money or
+// stop a service are Destructive, so the app's confirm policy asks first.
 
 // ToolOptions configure a set of AI tools.
 type ToolOptions struct {
@@ -34,6 +35,13 @@ type ToolOptions struct {
 	// already checks, e.g. "billing.view"); default each tool's screen
 	// permission ("subscriptions.viewAny", ...).
 	Ability string
+	// Change is the permission the tools that change data need (AI change);
+	// default each tool's screen permission ("partner-customers.create", ...).
+	Change string
+	// EmailOff reports that the app can't send email now. The tools that
+	// only work through an email (a new customer's sign-in link, an
+	// invitation) then refuse instead of leaving someone waiting.
+	EmailOff func() bool
 	// Group is the tools' area (AI permissions); default the screens' menu
 	// group.
 	Group string
@@ -47,6 +55,7 @@ func toolOpts(opts []ToolOptions) ToolOptions {
 }
 
 func (o ToolOptions) ability(def string) string { return payment.Pick(o.Ability, def) }
+func (o ToolOptions) change(def string) string  { return payment.Pick(o.Change, def) }
 
 // ---- shared ----------------------------------------------------------------------
 
@@ -588,7 +597,12 @@ func statementsTool(m *partners.Manager, o AgentOptions, to ToolOptions, group s
 // (its customers with their plan, status and its access to their
 // workspace) and, for resellers the platform pays, commissions_list and
 // payouts_list (its Earnings and Payouts screens); for resellers a
-// partner bills, statements_list (its Bills screen). The client workspaces'
+// partner bills, statements_list (its Bills screen). It manages its
+// customers with customers_create, customers_invite,
+// customers_invitations_list, customers_invitations_withdraw, plans_list,
+// customers_order, customers_change_plan, customers_cancel_plan,
+// customers_keep_plan, customers_request_access and customers_end_access.
+// The client workspaces'
 // own tools come from ResellerDelegate. o is what Reseller got.
 func ResellerTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp.Provider {
 	to := toolOpts(opts)
@@ -628,7 +642,7 @@ func ResellerTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp
 		}
 		return it
 	}
-	return mcp.Set{Tools: []mcp.Tool{
+	return mcp.Set{Tools: append(customerManageTools(m, o, to, group), []mcp.Tool{
 		{
 			Name: "customers_list", Title: "List your customers", Group: group, Ability: to.ability("partner-customers.viewAny"),
 			Description: "The customers you look after: plan, price, status, next renewal and the access you have to their workspace. " +
@@ -690,7 +704,7 @@ func ResellerTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp
 		commissionsTool(m, o, to, group, earns),
 		payoutsTool(m, o, to, group, earns),
 		statementsTool(m, o, to, group, false, billed),
-	}}
+	}...)}
 }
 
 // ResellerDelegate gives a reseller panel's AI connector the client
@@ -731,7 +745,9 @@ func ResellerDelegate(target *filament.Panel, m *partners.Manager, o AgentOption
 // DistributorTools are a distributor's tools: resellers_list and
 // resellers_get (its resellers, as its Resellers screen shows them, without
 // contact details) and statements_list (the statements it got and, with
-// issued, the ones it sent its resellers). o is what Distributor got.
+// issued, the ones it sent its resellers), and to add resellers:
+// resellers_invite, resellers_invitations_list and
+// resellers_invitations_withdraw. o is what Distributor got.
 func DistributorTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) mcp.Provider {
 	to := toolOpts(opts)
 	o = o.withDefaults(m)
@@ -750,7 +766,7 @@ func DistributorTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) 
 		}
 		return d, nil
 	}
-	return mcp.Set{Tools: []mcp.Tool{
+	return mcp.Set{Tools: append(resellerManageTools(m, o, to, group), []mcp.Tool{
 		statementsTool(m, o, to, group, true, distributor),
 		{
 			Name: "resellers_list", Title: "List your resellers", Group: group, Ability: to.ability("my-resellers.viewAny"),
@@ -800,7 +816,7 @@ func DistributorTools(m *partners.Manager, o AgentOptions, opts ...ToolOptions) 
 				return mcp.JSON(out), nil
 			},
 		},
-	}}
+	}...)}
 }
 
 // AgentTools are an agent's tools: referrals_list (the customers it

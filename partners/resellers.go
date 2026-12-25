@@ -263,7 +263,8 @@ type NewCustomer struct {
 
 // CreateCustomer makes a new customer for a reseller: Options.
 // ProvisionCustomer creates its tenant (and first user), the billing
-// customer is set up, and the reseller is its partner of record.
+// customer is set up, and the reseller is its partner of record, with
+// Options.NewCustomerAccess to its panel.
 func (m *Manager) CreateCustomer(ctx context.Context, partnerID string, req NewCustomer) (*saas.Customer, *Attribution, error) {
 	p, err := m.resellerOf(ctx, partnerID)
 	if err != nil {
@@ -298,6 +299,12 @@ func (m *Manager) CreateCustomer(ctx context.Context, partnerID string, req NewC
 		CustomerLabel: req.Name})
 	if err != nil {
 		return nil, nil, err
+	}
+	if m.newAccess != nil {
+		// the customer exists: without this the reseller asks for access
+		if _, err := m.grantNewCustomer(ctx, p, tenantID); err != nil {
+			m.log.Error("partners: access to a new customer", "tenant", tenantID, "error", err)
+		}
 	}
 	return c, a, nil
 }

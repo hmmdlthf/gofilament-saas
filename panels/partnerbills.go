@@ -510,6 +510,8 @@ type DistributorResources struct {
 	ResellerStatement *filament.BaseResource[*StatementRowView]
 	Payment           *filament.BaseResource[*PaymentRow]
 	Brand             *filament.BaseResource[*BrandRow]
+	// ResellerBrands: its resellers' brands, set for them.
+	ResellerBrands *filament.BaseResource[*BrandRow]
 	// Earnings, Payouts and Account: what it earns on its resellers who set
 	// their own prices (the platform bills those customers and pays it).
 	Earnings *filament.BaseResource[*CommissionRow]
@@ -524,7 +526,7 @@ type DistributorResources struct {
 }
 
 // Distributor adds a distributor's screens to its org's panel: its program
-// and agreements, its resellers (invite one), the price lists it sells to
+// and agreements, its resellers (invite one) and their brands, the price lists it sells to
 // them at, the statements the platform sends it, and the statements it
 // issued its resellers (record their payments), and what it earns on
 // resellers who set their own prices (earnings, payouts, payout account).
@@ -564,8 +566,8 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 				return partners.StatementQuery{SellerID: &d.ID}, true
 			}, true),
 	}
-	r.Payment, r.Brand = myPayment(m, o, group), myBrand(m, o, group)
-	p.Resource(r.Brand).Resource(r.Program).Resource(r.Agreements).Resource(r.Resellers).Resource(r.PriceLists).Resource(r.Statements).
+	r.Payment, r.Brand, r.ResellerBrands = myPayment(m, o, group), myBrand(m, o, group), resellerBrands(m, o, group)
+	p.Resource(r.Brand).Resource(r.ResellerBrands).Resource(r.Program).Resource(r.Agreements).Resource(r.Resellers).Resource(r.PriceLists).Resource(r.Statements).
 		Resource(r.ResellerStatement).Resource(r.Payment).Resource(r.Earnings).Resource(r.Payouts).Resource(r.Account)
 	r.Themes = addThemes(p, m, o, partners.Distributor)
 	gs, gp := gettingStarted(m, o)

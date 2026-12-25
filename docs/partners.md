@@ -507,6 +507,7 @@ Delegated access follows Microsoft's GDAP.
 
 - **Asking and approving.**
   - A reseller asks for a role in its customer's panel for some days (*Customers → Ask for access*, `RequestAccess`). Roles come from `Options.AccessRoles`, and the length is capped by *Longest delegated access* (default 90 days).
+  - `Options.NewCustomerAccess` gives the reseller that creates a customer one role in its panel from the start, for some days, to set it up: nobody is there yet to approve a request. The customer sees it on *Your partner* and can end it.
   - The customer approves or declines in *Your partner*, and can revoke at any time.
 - **When access ends.** Access ends when it expires (`RunDue`), when the customer changes partner, and when the partner is terminated. While the partner is suspended, the access is paused.
 - **Opening the panel.** The reseller's *Open their panel* link carries a signed token (`DelegationToken`, valid 12 hours and never past the grant).
