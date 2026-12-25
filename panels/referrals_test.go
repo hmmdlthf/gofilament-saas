@@ -78,7 +78,9 @@ func TestReferralScreens(t *testing.T) {
 	if _, out := a.call(t, "staff", "", "GET", "referral-settings", nil); !strings.Contains(out, `"Off"`) || !strings.Contains(out, "Nothing") {
 		t.Fatalf("settings: %s", out)
 	}
-	save := func(d map[string]any) (int, string) { return a.call(t, "staff", "", "PUT", "referral-settings/settings", d) }
+	save := func(d map[string]any) (int, string) {
+		return a.call(t, "staff", "", "PUT", "referral-settings/settings", d)
+	}
 	if code, out := save(map[string]any{"enabled": true, "referrer_kind": "bill_credit", "referrer_bill_credit_lkr": "0",
 		"friend_kind": "none", "hold_days": "14", "year_limit": "12", "link_days": "60"}); code != 422 || !strings.Contains(out, "referrer_bill_credit_lkr") {
 		t.Fatalf("no amount: %d %s", code, out)
