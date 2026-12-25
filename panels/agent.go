@@ -87,6 +87,7 @@ func Agent(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) AgentRe
 		p.Widgets(r.Share)
 	}
 	partnerMenu(p, o, AgentMenu()...)
+	partnerWorkflow(p, o, AgentMap())
 	return r
 }
 
