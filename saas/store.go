@@ -26,6 +26,12 @@ type Store interface {
 	AddonByKey(ctx context.Context, key string) (*Addon, error)
 	Addons(ctx context.Context) ([]*Addon, error)
 
+	CreateOffer(ctx context.Context, o *Offer) error // ErrDuplicate for a used key
+	UpdateOffer(ctx context.Context, o *Offer) error
+	Offer(ctx context.Context, id string) (*Offer, error)
+	OfferByKey(ctx context.Context, key string) (*Offer, error)
+	Offers(ctx context.Context) ([]*Offer, error) // the last to close first
+
 	CreatePrice(ctx context.Context, p *Price) error
 	UpdatePrice(ctx context.Context, p *Price) error
 	Price(ctx context.Context, id string) (*Price, error)
@@ -91,6 +97,7 @@ type MemoryStore struct {
 	mu        sync.RWMutex
 	plans     map[string][]byte
 	addons    map[string][]byte
+	offers    map[string][]byte
 	prices    map[string][]byte
 	customers map[string][]byte
 	subs      map[string][]byte
@@ -98,7 +105,7 @@ type MemoryStore struct {
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{plans: map[string][]byte{}, addons: map[string][]byte{}, prices: map[string][]byte{}, customers: map[string][]byte{}, subs: map[string][]byte{}}
+	return &MemoryStore{plans: map[string][]byte{}, addons: map[string][]byte{}, offers: map[string][]byte{}, prices: map[string][]byte{}, customers: map[string][]byte{}, subs: map[string][]byte{}}
 }
 
 func load[T any](m map[string][]byte, id string) (*T, error) {
@@ -432,4 +439,60 @@ func (s *MemoryStore) DueSubscriptions(_ context.Context, now time.Time, limit i
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (s *MemoryStore) CreateOffer(_ context.Context, o *Offer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range all[Offer](s.offers) {
+		if x.Key == o.Key {
+			return ErrDuplicate
+		}
+	}
+	return put(s.offers, o.ID, o, &o.Version, false)
+}
+
+func (s *MemoryStore) UpdateOffer(_ context.Context, o *Offer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range all[Offer](s.offers) {
+		if x.Key == o.Key && x.ID != o.ID {
+			return ErrDuplicate
+		}
+	}
+	return put(s.offers, o.ID, o, &o.Version, true)
+}
+
+func (s *MemoryStore) Offer(_ context.Context, id string) (*Offer, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return load[Offer](s.offers, id)
+}
+
+func (s *MemoryStore) OfferByKey(_ context.Context, key string) (*Offer, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, o := range all[Offer](s.offers) {
+		if o.Key == key {
+			return o, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (s *MemoryStore) Offers(_ context.Context) ([]*Offer, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := all[Offer](s.offers)
+	sortOffers(out)
+	return out, nil
+}
+
+func sortOffers(list []*Offer) {
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].EndsAt.Equal(list[j].EndsAt) {
+			return list[i].EndsAt.After(list[j].EndsAt)
+		}
+		return list[i].ID < list[j].ID
+	})
 }

@@ -13,13 +13,13 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/database"
 )
 
-// SQLStore keeps billing in four tables (saas_plans, saas_prices,
-// saas_customers, saas_subscriptions with the given prefix) on SQLite, MySQL
+// SQLStore keeps billing in six tables (saas_plans, saas_addons, saas_offers,
+// saas_prices, saas_customers, saas_subscriptions with the given prefix) on SQLite, MySQL
 // or Postgres. Searchable fields are columns; the record is a JSON body.
 type SQLStore struct {
-	db                                *sql.DB
-	d                                 database.Dialect
-	plans, addons, prices, cust, subs string
+	db                                        *sql.DB
+	d                                         database.Dialect
+	plans, addons, offers, prices, cust, subs string
 }
 
 // NewSQLStore returns the store; call Migrate before use.
@@ -28,9 +28,9 @@ func NewSQLStore(db *sql.DB, dialect database.Dialect, prefix ...string) (*SQLSt
 	if len(prefix) > 0 {
 		p = prefix[0]
 	}
-	s := &SQLStore{db: db, d: dialect, plans: p + "saas_plans", addons: p + "saas_addons", prices: p + "saas_prices", cust: p + "saas_customers",
+	s := &SQLStore{db: db, d: dialect, plans: p + "saas_plans", addons: p + "saas_addons", offers: p + "saas_offers", prices: p + "saas_prices", cust: p + "saas_customers",
 		subs: p + "saas_subscriptions"}
-	for _, t := range []string{s.plans, s.addons, s.prices, s.cust, s.subs} {
+	for _, t := range []string{s.plans, s.addons, s.offers, s.prices, s.cust, s.subs} {
 		if !database.ValidIdentifier(t) {
 			return nil, fmt.Errorf("saas: invalid table name %q", t)
 		}
@@ -52,6 +52,8 @@ func (s *SQLStore) Migrate(ctx context.Context) error {
 			version INTEGER NOT NULL DEFAULT 0, body %s NOT NULL)`, s.plans, k, k, text),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, addon_key %s NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
 			version INTEGER NOT NULL DEFAULT 0, body %s NOT NULL)`, s.addons, k, k, text),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, offer_key %s NOT NULL,
+			version INTEGER NOT NULL DEFAULT 0, body %s NOT NULL)`, s.offers, k, k, text),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, plan_id %s NOT NULL,
 			version INTEGER NOT NULL DEFAULT 0, body %s NOT NULL)`, s.prices, k, k, text),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id %s PRIMARY KEY, tenant_id %s NOT NULL, name %s, email %s,
@@ -73,6 +75,7 @@ func (s *SQLStore) Migrate(ctx context.Context) error {
 	}{
 		{s.plans, "key", "plan_key", true},
 		{s.addons, "key", "addon_key", true},
+		{s.offers, "key", "offer_key", true},
 		{s.prices, "plan", "plan_id", false},
 		{s.cust, "tenant", "tenant_id", true},
 		{s.cust, "created", "created_at", false},
@@ -440,4 +443,38 @@ func (s *SQLStore) DueSubscriptions(ctx context.Context, now time.Time, max int)
 		}
 	}
 	return out, nil
+}
+
+func (s *SQLStore) CreateOffer(ctx context.Context, o *Offer) error {
+	b, err := body(o)
+	if err != nil {
+		return err
+	}
+	return s.insert(ctx, s.offers, []string{"id", "offer_key", "version", "body"}, []any{o.ID, o.Key, o.Version, b},
+		func() bool { _, err := s.OfferByKey(ctx, o.Key); return err == nil })
+}
+
+func (s *SQLStore) UpdateOffer(ctx context.Context, o *Offer) error {
+	if other, err := s.OfferByKey(ctx, o.Key); err == nil && other.ID != o.ID {
+		return ErrDuplicate
+	}
+	b, err := bodyAt(o, &o.Version)
+	if err != nil {
+		return err
+	}
+	return s.update(ctx, s.offers, o.ID, &o.Version, []string{"offer_key", "body"}, []any{o.Key, b})
+}
+
+func (s *SQLStore) Offer(ctx context.Context, id string) (*Offer, error) {
+	return scan[Offer](s.db.QueryRowContext(ctx, s.q("SELECT body FROM "+s.offers+" WHERE id = ?"), id))
+}
+
+func (s *SQLStore) OfferByKey(ctx context.Context, key string) (*Offer, error) {
+	return scan[Offer](s.db.QueryRowContext(ctx, s.q("SELECT body FROM "+s.offers+" WHERE offer_key = ?"), key))
+}
+
+func (s *SQLStore) Offers(ctx context.Context) ([]*Offer, error) {
+	out, err := list[Offer](ctx, s, "SELECT body FROM "+s.offers)
+	sortOffers(out)
+	return out, err
 }

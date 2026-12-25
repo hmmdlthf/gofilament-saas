@@ -17,6 +17,7 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/ledger"
 	"github.com/hmmdlthf/golaravel/pkg/payment"
 	"github.com/hmmdlthf/golaravel/pkg/privacy"
+	"github.com/hmmdlthf/golaravel/pkg/wallet"
 
 	"github.com/golaravel/gofilament-affiliates/partners"
 	"github.com/golaravel/gofilament-saas/saas"
@@ -35,6 +36,12 @@ type Options struct {
 	// Partners, when set, brings in partners' earnings, payouts and prepaid
 	// balances, and gives each partner books of its own.
 	Partners *partners.Manager
+	// Wallets, when set, brings in the money customers paid through the
+	// platform's gateway for others, and its payouts. Test money stays out.
+	Wallets *wallet.Wallets
+	// WalletOwner names the owner of a wallet in the entries (default: the
+	// owner's id).
+	WalletOwner func(ctx context.Context, owner string) string
 	// AI, when set, brings in the real cost of every day's AI calls, in US
 	// dollars. AIProvider is who charges it (default "AI provider").
 	AI         *credits.Meter
@@ -58,9 +65,9 @@ type Service struct {
 
 	mu      sync.Mutex
 	queue   map[string]bool   // invoices to look at
-	changed bool              // the partner ledger moved
+	changed bool              // the partner or wallet ledger moved
 	seen    map[string]string // invoice id → the state recorded
-	mirror  map[string]bool   // partner ledger transactions recorded
+	mirror  map[string]bool   // their transactions recorded
 	days    map[string]bool   // days whose AI cost is recorded
 	filled  bool              // a full Sync finished once
 }
@@ -128,15 +135,25 @@ func (s *Service) listen() {
 	}
 	on("payment."+string(payment.StatusRefunded), refund)
 	on("payment."+string(payment.StatusPartiallyRefunded), refund)
+	moved := func(any) {
+		s.mu.Lock()
+		s.changed = true
+		s.mu.Unlock()
+		s.nudge()
+	}
+	if s.o.Wallets != nil {
+		for _, st := range []payment.Status{payment.StatusPaid, payment.StatusRefunded, payment.StatusPartiallyRefunded} {
+			on("payment."+string(st), func(p any) {
+				if e, ok := p.(payment.StatusEvent); ok && e.Payment != nil && wallet.OwnerOf(e.Payment) != "" {
+					moved(p)
+				}
+			})
+		}
+	}
 	if s.o.Partners != nil {
 		for _, n := range []string{partners.EventCommissionCreated, partners.EventCommissionApproved, partners.EventCommissionReversed,
 			partners.EventPayoutRecorded, partners.EventPayoutUpdated, partners.EventTopUp} {
-			on(n, func(any) {
-				s.mu.Lock()
-				s.changed = true
-				s.mu.Unlock()
-				s.nudge()
-			})
+			on(n, moved)
 		}
 	}
 }
@@ -229,6 +246,9 @@ func (s *Service) quick(ctx context.Context) error {
 	if changed && s.o.Partners != nil {
 		errs = append(errs, s.earnings(ctx, true)) // a payout can be dated in the past
 	}
+	if changed && s.o.Wallets != nil {
+		errs = append(errs, s.wallets(ctx, false))
+	}
 	return errors.Join(errs...)
 }
 
@@ -238,6 +258,9 @@ func (s *Service) sweep(ctx context.Context, full bool) error {
 	errs := []error{s.invoices(ctx, full)}
 	if s.o.Partners != nil {
 		errs = append(errs, s.earnings(ctx, full || !s.filled))
+	}
+	if s.o.Wallets != nil {
+		errs = append(errs, s.wallets(ctx, full || !s.filled))
 	}
 	if s.o.AI != nil {
 		errs = append(errs, s.ai(ctx, full || !s.filled))
@@ -428,10 +451,15 @@ func (s *Service) test(ctx context.Context, inv *invoice.Invoice) (bool, error) 
 }
 
 // earnings copies the partner program's ledger: commissions, reversals,
-// payouts and prepaid transfers. Unless full it stops where everything is
-// known already.
+// payouts and prepaid transfers.
 func (s *Service) earnings(ctx context.Context, full bool) error {
-	l := s.o.Partners.Ledger()
+	return s.follow(ctx, s.o.Partners.Ledger(), "partners:", full, s.copy)
+}
+
+// follow hands every transaction of a ledger that isn't in the books yet to
+// copy. Unless full it stops where everything is known already.
+func (s *Service) follow(ctx context.Context, l *ledger.Ledger, prefix string, full bool,
+	copy func(context.Context, *ledger.Transaction, map[string]string) error) error {
 	pctx := ledger.ForPlatform(ctx)
 	codes := map[string]string{}
 	accounts, _, err := l.Accounts(pctx, ledger.AccountQuery{})
@@ -452,15 +480,15 @@ func (s *Service) earnings(ctx context.Context, full bool) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if s.mirror[tx.ID] {
+			if s.mirror[prefix+tx.ID] {
 				continue
 			}
 			known = false
-			if err := s.copy(ctx, tx, codes); err != nil {
+			if err := copy(ctx, tx, codes); err != nil {
 				errs = append(errs, err)
 				continue
 			}
-			s.mirror[tx.ID] = true
+			s.mirror[prefix+tx.ID] = true
 		}
 		if len(txs) < pageSize || (known && !full) {
 			return errors.Join(errs...)
@@ -557,6 +585,62 @@ func (s *Service) copy(ctx context.Context, tx *ledger.Transaction, codes map[st
 	}
 	if _, err := s.o.Books.Post(books.ForTenant(ctx, p.TenantID), e); err != nil {
 		return fmt.Errorf("saasbooks: transaction %s of partner %s: %w", tx.ID, p.ID, err)
+	}
+	return nil
+}
+
+// wallets copies the ledger of the wallets: what came in for others, what
+// was sent on, refunds, fees and corrections.
+func (s *Service) wallets(ctx context.Context, full bool) error {
+	return s.follow(ctx, s.o.Wallets.Ledger(), "wallet:", full, s.copyWallet)
+}
+
+func walletCode(kind string) string {
+	switch kind {
+	case wallet.Received:
+		return books.Gateways
+	case wallet.Sent:
+		return books.Bank
+	case wallet.Owner:
+		return WalletsOwed
+	case wallet.Paying:
+		return WalletsOnTheWay
+	case wallet.Fees:
+		return WalletFees
+	case wallet.Adjustments:
+		return WalletFixes
+	}
+	return ""
+}
+
+func (s *Service) copyWallet(ctx context.Context, tx *ledger.Transaction, codes map[string]string) error {
+	e := books.Entry{Key: "wallet:" + tx.ID, Date: tx.PostedAt, Description: tx.Description, Auto: true, Ref: "wallet_tx:" + tx.ID}
+	for _, x := range tx.Entries {
+		mode, kind, owner, ok := wallet.ParseCode(codes[x.AccountID])
+		c := walletCode(kind)
+		if !ok || c == "" {
+			return fmt.Errorf("saasbooks: transaction %s uses the unknown account %q", tx.ID, codes[x.AccountID])
+		}
+		if mode != payment.ModeLive {
+			return nil
+		}
+		if owner != "" && e.Party == "" {
+			e.Meta = map[string]string{"wallet": owner}
+			e.Party = owner
+			if s.o.WalletOwner != nil {
+				e.Party = payment.Pick(s.o.WalletOwner(ctx, owner), owner)
+			}
+		}
+		ln := books.Line{Account: c, Currency: x.Currency}
+		if x.Amount >= 0 {
+			ln.Debit = x.Amount
+		} else {
+			ln.Credit = -x.Amount
+		}
+		e.Lines = append(e.Lines, ln)
+	}
+	if _, err := s.o.Books.Post(books.ForPlatform(privacy.WithBypassTenancy(ctx)), e); err != nil {
+		return fmt.Errorf("saasbooks: wallet transaction %s: %w", tx.ID, err)
 	}
 	return nil
 }

@@ -19,16 +19,10 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
 
 - **Partner programs** for agents, resellers and distributors come from [gofilament-affiliates](https://github.com/hmmdlthf/gofilament-affiliates), which runs on this billing: commissions, margins, statements, payouts, white-label and delegated access. See [its guide](https://github.com/hmmdlthf/gofilament-affiliates/blob/main/docs/partners.md). Tree billing is there too.
 - **AI connector tools** (read-only, for gofilament `Panel.MCP`): billing for the super admin and for a workspace. See [docs/ai-tools.md](docs/ai-tools.md).
+- **Accounting:** a journal and reports for the platform and for every partner, filled by billing, the partner program, wallets and the AI meter. See [docs/accounting.md](docs/accounting.md).
+- **Referrals:** customers share a link, and both sides get money off their bills or AI credits once the newcomer pays. See [docs/referrals.md](docs/referrals.md).
 
-<<<<<<< HEAD
 See **[docs/billing.md](docs/billing.md)**.
-=======
-- **Accounting:** a journal and reports for the platform and for every partner, filled by billing, the partner program and the AI meter. See [docs/accounting.md](docs/accounting.md).
-
-See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
-
-- **Tree billing:** each account in a tree bills the accounts directly below it, with proofs of payment and standing. See [docs/tree-billing.md](docs/tree-billing.md).
->>>>>>> origin/main
 
 ```go
 billing, _ := saas.New(saas.Options{Store: store, Payments: payments, Invoices: invoices, IssuerID: iss.ID,

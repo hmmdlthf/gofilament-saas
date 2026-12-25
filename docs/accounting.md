@@ -8,6 +8,7 @@ b := books.New(books.Options{Ledger: l, Settings: settingsStore, Chart: saasbook
 acc, err := saasbooks.New(saasbooks.Options{
     Books: b, Invoices: invoices, Payments: payments, Events: dispatcher,
     Partners: partnerManager,                 // optional
+    Wallets:  wallets, WalletOwner: shopName, // optional
     AI:       meter, AIProvider: "Anthropic", // optional
 })
 acc.Start(ctx, 10*time.Minute)
@@ -28,6 +29,9 @@ The platform's books are `books.ForPlatform(ctx)`, a partner's are `books.ForTen
 | Statement to a partner | Partner owes you / Sales to partners | Subscriptions you resell / Bills to pay |
 | Partner's invoice to its customer | nothing: it isn't the platform's money | Customers owe you / Sales |
 | A distributor's statement | nothing | both sides, in their own books |
+| A sale paid into a shop's wallet | Card payments on the way / Customers' money in wallets, Fees on wallet sales | |
+| It is sent on | Customers' money in wallets / Wallet payouts on the way / Bank | |
+| Wallet refund, correction | the same taken back; Wallet corrections | |
 | A day of AI calls | AI usage / AI provider, in US dollars | |
 
 What the app can't know is entered by hand on the journal: paying the AI provider (money out for "AI provider"), hosting, fees, and card money arriving in the bank (a transfer).
@@ -38,4 +42,5 @@ What the app can't know is entered by hand on the journal: paying the AI provide
 - Income counts on the day of the invoice. A yearly bill is not spread over the year. Orders (AI credits, add-ons, top-ups) count when they are paid.
 - Invoices paid with test money are left out.
 - A closed period stays closed: a late entry is dated the first open day, with its own date in the note.
+- Money in wallets belongs to the shops, so it is a debt and never income. Only a fee you keep is income. What the gateway charges you is entered by hand, like other gateway fees.
 - The partner program's ledger stays the source of balances and payouts. `saasbooks` only reads it.

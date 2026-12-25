@@ -5,6 +5,18 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Wallet money in the platform's books**: `saasbooks.Options.Wallets` records what customers paid through your gateway for others (golaravel's `pkg/wallet`), its payouts, refunds and corrections. It shows as a debt to the shops; only a fee you keep is income. Test money stays out.
+- **Referrals** (`referrals`, [docs/referrals.md](docs/referrals.md)): customers share a link or a code, the new customer
+  gets a welcome reward, and the one who referred it gets one after the newcomer has paid and some days have passed.
+  Rewards are money off bills, AI credits, or a kind of the app's own. Screens: `panels.Refer` for customers,
+  `panels.Referrals` for staff. It is off until staff switch it on.
+- **Money off a tenant's next invoices**: `Billing.AddCredit(ctx, tenant, currency, amount, key, note)`. It comes off
+  subscription invoices as *Account credit*, what one invoice doesn't use stays for the next, and the same key never adds
+  it twice.
+- **Limited-time offers**: a lower price for new subscriptions for some months, closing at one moment for everyone that
+  staff choose and can extend. *Offers* screen, `Billing.SaveOffer`, `LiveOffers`, `SetOfferEnd`, `PauseOffer`,
+  `CheckOffer`, `GiveOffer`, `EndOffer`, `OfferPrice`, `SubscribeRequest.OfferID` and `EventOfferEnding`. The store has a
+  new table, `saas_offers`; a `Store` of your own needs the offer methods. MRR counts the offer price.
 - **A tenant's billing on the app's own tenant screen**: `panels.TenantTabs` gives its Subscription, Invoices and Billing
   contact tabs, with every action of the separate screens, and `panels.TenantPlan` its plan for a column of the list.
   `AdminOptions{OnTenant: true}` leaves out the Customers and Subscriptions screens they replace.
@@ -41,6 +53,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 - `Billing.History` and `Billing.PlanCounts`, the numbers behind them.
 
 ### Changed
+- Voiding an invoice gives back the credit it had used.
+- Subscriptions a gateway runs no longer use up the customer's credit: the gateway has charged the full price already.
 - **Breaking for apps with partner programs:** agents, resellers, distributors and tree billing moved to
   [gofilament-affiliates](https://github.com/hmmdlthf/gofilament-affiliates), and gofilament-saas now depends on it.
   Tables, screen addresses, AI tool names, events and ledger accounts stay the same, so there is no data to migrate.

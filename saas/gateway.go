@@ -77,7 +77,7 @@ func (b *Billing) subscribeEvents() {
 	})
 	b.listen(invoice.EventVoided, func(p any) error {
 		if e, ok := p.(invoice.Event); ok && e.Invoice != nil && e.Invoice.Meta["saas_customer"] != "" {
-			if err := b.setupVoided(bg, e.Invoice); err != nil {
+			if err := errors.Join(b.setupVoided(bg, e.Invoice), b.creditVoided(bg, e.Invoice)); err != nil {
 				b.log.Error("saas: invoice voided", "invoice", e.Invoice.ID, "error", err)
 			}
 		}

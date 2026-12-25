@@ -16,6 +16,7 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/invoice"
 	"github.com/hmmdlthf/golaravel/pkg/ledger"
 	"github.com/hmmdlthf/golaravel/pkg/payment"
+	"github.com/hmmdlthf/golaravel/pkg/wallet"
 	_ "github.com/mattn/go-sqlite3"
 
 	"github.com/golaravel/gofilament-affiliates/partners"
@@ -304,4 +305,51 @@ func TestStartFollowsEvents(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("the bill never reached the books")
+}
+
+// TestWallets: what customers paid for others is owed to them, and only the
+// fee is income.
+func TestWallets(t *testing.T) {
+	e := newEnv(t, false)
+	now := func() time.Time { return e.at }
+	w := ok[*wallet.Wallets](t)(wallet.New(wallet.Options{Payments: e.pay, Ledger: ledger.New(ledger.Options{Now: now}), Now: now}))
+	e.s = ok[*saasbooks.Service](t)(saasbooks.New(saasbooks.Options{Books: e.books, Invoices: e.inv, Payments: e.pay, Now: now,
+		Wallets: w, WalletOwner: func(_ context.Context, id string) string { return "Shop " + id }}))
+	post := func(mode payment.Mode, key string, lines map[string]int64) {
+		t.Helper()
+		tx := ledger.Transaction{Key: key, Description: key}
+		for code, n := range lines {
+			kind, owner, _ := strings.Cut(code, ":")
+			typ := map[string]ledger.AccountType{wallet.Owner: ledger.Liability, wallet.Paying: ledger.Liability, wallet.Fees: ledger.Revenue}[kind]
+			if typ == "" {
+				typ = ledger.Asset
+			}
+			a, err := w.Ledger().EnsureAccount(ledger.ForPlatform(e.ctx), ledger.Account{Code: wallet.AccountCode(mode, kind, owner), Type: typ})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx.Entries = append(tx.Entries, ledger.Entry{AccountID: a.ID, Amount: n, Currency: "USD"})
+		}
+		if _, err := w.Ledger().Post(ledger.ForPlatform(e.ctx), tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post(payment.ModeLive, "sale:1", map[string]int64{"received": 10000, "owner:s1": -9800, "fees": -200})
+	post(payment.ModeTest, "sale:2", map[string]int64{"received": 5000, "owner:s1": -5000})
+	e.sync()
+	e.want("", "a sale", "1100:100.00", "2500:-98.00", "4040:-2.00")
+	post(payment.ModeLive, "payout:1", map[string]int64{"owner:s1": 5000, "paying:s1": -5000})
+	e.sync()
+	e.want("", "on the way", "1100:100.00", "2500:-48.00", "2510:-50.00", "4040:-2.00")
+	post(payment.ModeLive, "payout:1#2", map[string]int64{"paying:s1": 5000, "sent": -5000})
+	if err := w.Adjust(e.ctx, "s1", payment.ModeLive, -800, "USD", "Chargeback", "staff", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	e.sync()
+	e.want("", "paid and corrected", "1000:-50.00", "1100:100.00", "2500:-40.00", "4040:-2.00", "5300:-8.00")
+	list, n, err := e.books.Entries(e.scope(""), books.JournalQuery{})
+	if err != nil || n != 4 || list[0].Party != "Shop s1" {
+		t.Fatalf("%d %+v %v", n, list, err)
+	}
 }

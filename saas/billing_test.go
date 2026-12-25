@@ -49,6 +49,7 @@ type env struct {
 	proYear  *saas.Price
 	cheap    *saas.Price // $10.13: the test gateway declines it
 	trialing *saas.Price
+	ev       *events.Dispatcher
 	app      *golaravel.Engine
 	events   []string
 	mu       sync.Mutex
@@ -68,7 +69,7 @@ func newEnv(t *testing.T) *env {
 	clk := &clock{t: time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)}
 	inv := invoice.New(invoice.Options{Events: ev, Now: clk.now})
 	iss, _ := inv.SaveIssuer(ctx, &invoice.Issuer{Party: invoice.Party{Name: "Acme SaaS"}, PaymentTermsDays: 7})
-	e := &env{pay: pay, inv: inv, clock: clk}
+	e := &env{pay: pay, inv: inv, clock: clk, ev: ev}
 	e.seats = features.Int("users.max", 1)
 	e.reports = features.Bool("reports", false)
 	b, err := saas.New(saas.Options{Store: newStore(t), Payments: pay, Invoices: inv, IssuerID: iss.ID,
@@ -544,7 +545,7 @@ func runSQL(t *testing.T, driver, dsn string) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			for _, tb := range []string{"saas_plans", "saas_prices", "saas_customers", "saas_subscriptions"} {
+			for _, tb := range []string{"saas_plans", "saas_addons", "saas_offers", "saas_prices", "saas_customers", "saas_subscriptions"} {
 				_, _ = db.Exec("DROP TABLE IF EXISTS " + prefix + tb)
 			}
 		})
@@ -559,6 +560,7 @@ func runSQL(t *testing.T, driver, dsn string) {
 		"lifecycle": TestCardSubscriptionLifecycle, "dunning": TestDunningCancelsAfterRetries,
 		"recover": TestPastDueRecoversWithANewCard, "invoice": TestInvoiceCollection,
 		"gateway": TestGatewayRunSubscription, "concurrent": TestConcurrentRunsBillOnce, "billed_to": TestPartnerBilledSubscription,
+		"offer_year": TestOfferYear, "offer_window": TestOfferWindow, "offer_limit": TestOfferLimitIsExact, "offer_give": TestGiveAndEndOffer,
 	} {
 		t.Run(name, fn)
 	}
