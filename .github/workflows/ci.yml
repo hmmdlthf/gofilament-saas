@@ -11,6 +11,14 @@ permissions:
 env:
   # golaravel and gofilament are fetched from github.com/hmmdlthf (see go.mod)
   GOPRIVATE: github.com/hmmdlthf/*
+  # Go fetches those modules with several git commands in a row. git's
+  # background maintenance after the first can change the clone under the next
+  # ("shallow file has changed since we read it"), so keep it off.
+  GIT_CONFIG_COUNT: 2
+  GIT_CONFIG_KEY_0: maintenance.auto
+  GIT_CONFIG_VALUE_0: "false"
+  GIT_CONFIG_KEY_1: gc.auto
+  GIT_CONFIG_VALUE_1: "0"
 
 jobs:
   go:
