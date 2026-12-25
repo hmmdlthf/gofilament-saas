@@ -22,7 +22,7 @@ type CreditPackRow struct {
 	Name        string `json:"name"`
 	CreditsText string `json:"credits_text"`
 	PriceText   string `json:"price_text"`
-	Status      string `json:"status"` // "available", "to_pay"
+	Status      string `json:"status"` // "available", "to_pay", "confirming"
 	PayURL      string `json:"-"`
 }
 
@@ -49,8 +49,8 @@ func CreditPacks(b *saas.Billing, sales *saas.CreditSales, o CustomerOptions,
 			tables.TextColumn[*CreditPackRow]("credits_text").Label("Credits"),
 			tables.TextColumn[*CreditPackRow]("price_text").Label("Price"),
 			tables.BadgeColumn[*CreditPackRow]("status").Label("Order").
-				Labels(map[string]string{"available": "Not ordered", "to_pay": "To pay"}).
-				Colors(map[string]string{"available": "gray", "to_pay": "warning"}),
+				Labels(map[string]string{"available": "Not ordered", "to_pay": "To pay", "confirming": "Payment being checked"}).
+				Colors(map[string]string{"available": "gray", "to_pay": "warning", "confirming": "info"}),
 		).Actions(
 			tables.Action[*CreditPackRow]("buy").Label("Buy").Icon("heroicon-shopping-cart").Color("primary").
 				Visible(func(r *CreditPackRow) bool { return r.Status == "available" }).
@@ -100,12 +100,25 @@ func CreditPacks(b *saas.Billing, sales *saas.CreditSales, o CustomerOptions,
 		if err != nil {
 			return nil, err
 		}
+		var open []string
+		for _, of := range offers {
+			if of.Open != nil {
+				open = append(open, of.Open.ID)
+			}
+		}
+		waiting, err := b.WaitingPayments(ctx.GoContext(), open...)
+		if err != nil {
+			return nil, err
+		}
 		out := make([]*CreditPackRow, 0, len(offers))
 		for _, of := range offers {
 			r := &CreditPackRow{Key: of.Key, Name: of.Name, CreditsText: aicredits.Number(of.Credits),
 				PriceText: aicredits.Money(of.Currency, of.Price), Status: "available"}
 			if of.Open != nil {
 				r.Status, r.PayURL = "to_pay", payURL(ctx, of.Open)
+				if waiting[of.Open.ID].Count > 0 {
+					r.Status = "confirming"
+				}
 			}
 			out = append(out, r)
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/events"
 	"github.com/hmmdlthf/golaravel/pkg/features"
 	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice/proofs"
 	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
@@ -28,6 +29,10 @@ type Options struct {
 	Payments *payment.Manager
 	// Invoices issues the customer invoices.
 	Invoices *invoice.Manager
+	// Proofs, when set, takes the payments customers report on their
+	// invoices (golaravel pkg/invoice/proofs), and the admin screens let
+	// staff confirm or reject them. It must use the same Invoices.
+	Proofs *proofs.Manager
 	// IssuerID is the platform's invoice issuer.
 	IssuerID string
 	// GatewayID is the gateway prices use when they name none.
@@ -69,6 +74,7 @@ type Billing struct {
 	store     Store
 	payments  *payment.Manager
 	invoices  *invoice.Manager
+	proofs    *proofs.Manager
 	issuer    string
 	gateway   string
 	features  *features.Manager
@@ -105,7 +111,7 @@ func New(opts Options) (*Billing, error) {
 	if opts.Store == nil || opts.Payments == nil || opts.Invoices == nil || opts.IssuerID == "" {
 		return nil, fmt.Errorf("%w: Store, Payments, Invoices and IssuerID are required", ErrInvalid)
 	}
-	b := &Billing{store: opts.Store, payments: opts.Payments, invoices: opts.Invoices, issuer: opts.IssuerID,
+	b := &Billing{store: opts.Store, payments: opts.Payments, invoices: opts.Invoices, proofs: opts.Proofs, issuer: opts.IssuerID,
 		gateway: opts.GatewayID, features: opts.Features, tax: opts.Tax, dunning: opts.Dunning, invDays: opts.InvoiceDays,
 		linkKey: opts.LinkKey, baseURL: strings.TrimRight(opts.BaseURL, "/"), prefix: "/" + strings.Trim(opts.Prefix, "/"),
 		returnURL: opts.ReturnURL, now: opts.Now, log: opts.Logger, setupWindow: opts.SetupWindow}
