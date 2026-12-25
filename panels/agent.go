@@ -36,6 +36,10 @@ type AgentOptions struct {
 	ShareMessage string
 	// ShareText is the referral links widget's description.
 	ShareText string
+	// AI is what AI apps need to read and change the brand screens
+	// ("partner-brand", "reseller-brands") through the panel's connector:
+	// what the provider (ResellerTools, DistributorTools) gets.
+	AI ToolOptions
 }
 
 // AgentResources are an agent's (or any partner's) own screens.

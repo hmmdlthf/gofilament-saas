@@ -29,12 +29,19 @@ import (
 type aiUser struct {
 	id    string
 	perms []string
+	// change is AI change, off by default as on role screens.
+	change bool
 }
 
 func (u *aiUser) GetAuthIdentifier() string { return u.id }
 func (u *aiUser) GetEmail() string          { return u.id + "@example.test" }
 func (u *aiUser) HasPermission(p string) bool {
 	return slices.Contains(u.perms, "*") || slices.Contains(u.perms, p)
+}
+
+func (u *aiUser) AIEnabled() bool { return true }
+func (u *aiUser) HasAIPermission(p string, change bool) bool {
+	return u.HasPermission(p) && (!change || u.change)
 }
 
 type aiCall struct {
@@ -178,13 +185,15 @@ func TestAITools(t *testing.T) {
 	ao := panels.AgentOptions{OpenCustomer: open}
 	resellerPanel := filament.NewPanel("reseller").Path("/reseller").TokenValidator(api).Tenancy(tenancy())
 	panels.Reseller(resellerPanel, m, ao)
-	ai(resellerPanel, []mcp.Provider{panels.ResellerTools(m, ao)}, panels.ResellerDelegate(app, m, ao))
+	emailOff := false
+	manage := panels.ToolOptions{EmailOff: func() bool { return emailOff }}
+	ai(resellerPanel, []mcp.Provider{panels.ResellerTools(m, ao, manage)}, panels.ResellerDelegate(app, m, ao))
 	agentPanel := filament.NewPanel("partner").Path("/partner").TokenValidator(api).Tenancy(tenancy())
 	panels.Agent(agentPanel, m, ao)
 	ai(agentPanel, []mcp.Provider{panels.AgentTools(m, ao)}, nil)
 	distPanel := filament.NewPanel("dist").Path("/dist").TokenValidator(api).Tenancy(tenancy())
 	panels.Distributor(distPanel, m, ao)
-	ai(distPanel, []mcp.Provider{panels.DistributorTools(m, ao)}, nil)
+	ai(distPanel, []mcp.Provider{panels.DistributorTools(m, ao, manage)}, nil)
 
 	eng := golaravel.New()
 	m.Routes(eng.Router)
@@ -196,11 +205,12 @@ func TestAITools(t *testing.T) {
 	hs := httptest.NewServer(eng)
 	t.Cleanup(hs.Close)
 	a := &partnerApp{app: eng, m: m, b: b, inv: inv}
+	scopes := []string{"read"}
 	client := func(p *filament.Panel, user, tenant string) *aiClient {
 		t.Helper()
 		url := hs.URL + p.MCPPath()
 		sec, _, err := p.MCPAuth().CreateStaticToken(ctx, oauth.StaticToken{Identity: oauth.Identity{UserID: user, TenantID: tenant},
-			Audience: url, Scopes: []string{"read"}})
+			Audience: url, Scopes: scopes})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,6 +458,188 @@ func TestAITools(t *testing.T) {
 		other := mk(partners.Reseller, "Other", "ops@other.test")
 		if out := c.call("resellers_get", map[string]any{"id": other.ID}); !out.Result.IsError {
 			t.Fatalf("someone else's reseller: %s", out.text())
+		}
+	})
+
+	// ---- tools that change data ----
+	scopes = []string{"read", "write"}
+	// refused calls a tool that must fail with text.
+	refused := func(t *testing.T, c *aiClient, tool string, args map[string]any, text string) {
+		t.Helper()
+		if out := c.call(tool, args); (!out.Result.IsError && out.Error == nil) || !strings.Contains(out.text(), text) {
+			t.Fatalf("%s %v: want an error with %q, got %s", tool, args, text, out.text())
+		}
+	}
+
+	t.Run("reseller manages customers", func(t *testing.T) {
+		r1, r2 := mk(partners.Reseller, "Manager One", "ops@one.test"), mk(partners.Reseller, "Manager Two", "ops@two.test")
+		c, other := client(resellerPanel, "pat", r1.TenantID), client(resellerPanel, "pat", r2.TenantID)
+		c.t, other.t = t, t
+
+		// changes need AI change, which is off until someone gives it
+		refused(t, c, "customers_create", map[string]any{"name": "Bakery", "email": "owner@bakery.test"}, "AI change is off")
+		users["pat"].change = true
+
+		emailOff = true
+		refused(t, c, "customers_create", map[string]any{"name": "Bakery", "email": "owner@bakery.test"}, "can't send email")
+		refused(t, c, "customers_invite", map[string]any{"email": "boss@acme.test"}, "can't send email")
+		emailOff = false
+		if out := c.ok("customers_create", map[string]any{"name": "Bakery", "email": "bakery@shop.test", "country": "LK", "currency": "USD"}); !strings.Contains(out, `"workspace":"cust-bakery"`) {
+			t.Fatalf("customers_create: %s", out)
+		}
+		refused(t, c, "customers_create", map[string]any{"name": "Bad", "email": "nope"}, "valid email")
+
+		// order, change, cancel, keep
+		if out := c.ok("plans_list", nil); !strings.Contains(out, price.ID) || !strings.Contains(out, `"amount":"49.00"`) {
+			t.Fatalf("plans_list: %s", out)
+		}
+		big, _ := b.CreatePrice(ctx, saas.Price{PlanID: plan.ID, Currency: "USD", Amount: 9900, PerSeat: true, Collection: saas.CollectInvoice})
+		ws := map[string]any{"workspace": "cust-bakery"}
+		with := func(more map[string]any) map[string]any {
+			out := map[string]any{"workspace": "cust-bakery"}
+			for k, v := range more {
+				out[k] = v
+			}
+			return out
+		}
+		refused(t, c, "customers_cancel_plan", with(map[string]any{"when": "now"}), "no plan")
+		refused(t, c, "customers_order", with(map[string]any{"price_id": "nope"}), "no such price")
+		refused(t, c, "customers_order", with(map[string]any{"price_id": price.ID, "quantity": 0}), "1 or more")
+		// a reseller at our prices can't name its own
+		refused(t, c, "customers_order", with(map[string]any{"price_id": price.ID, "customer_price": "10.00"}), "its own prices")
+		if out := c.ok("customers_order", with(map[string]any{"price_id": price.ID, "trial_days": 0})); !strings.Contains(out, `"plan":"Pro"`) || !strings.Contains(out, `"status":"active"`) {
+			t.Fatalf("customers_order: %s", out)
+		}
+		refused(t, c, "customers_order", with(map[string]any{"price_id": price.ID}), "already has a plan")
+		refused(t, c, "customers_change_plan", with(map[string]any{"when": "now"}), "price_id")
+		if c.ok("customers_change_plan", with(map[string]any{"price_id": big.ID, "quantity": 3, "when": "now"})); true {
+			if s, err := b.LiveSubscription(ctx, "cust-bakery"); err != nil || s.PriceID != big.ID || s.Quantity != 3 {
+				t.Fatalf("changed: %+v %v", s, err)
+			}
+		}
+		if out := c.ok("customers_cancel_plan", with(map[string]any{"when": "period_end"})); !strings.Contains(out, `"cancel_at_period_end":true`) {
+			t.Fatalf("cancel: %s", out)
+		}
+		if out := c.ok("customers_keep_plan", ws); !strings.Contains(out, `"cancel_at_period_end":false`) {
+			t.Fatalf("keep: %s", out)
+		}
+
+		// access: ask, and end it
+		c.ok("customers_request_access", with(map[string]any{"role": "support", "days": 5}))
+		if gs, _, _ := m.AccessGrants(ctx, partners.AccessQuery{TenantID: "cust-bakery"}); len(gs) != 1 || gs[0].Status != partners.AccessRequested || gs[0].Days != 5 {
+			t.Fatalf("access: %+v", gs)
+		}
+		refused(t, c, "customers_request_access", with(map[string]any{"role": "owner"}), "owner")
+
+		// nobody else's customers: another reseller's, or one with no partner of ours
+		for _, id := range []string{"cust-bakery", "acme", ""} {
+			for tool, args := range map[string]map[string]any{
+				"customers_order": {"price_id": price.ID}, "customers_change_plan": {"quantity": 9, "when": "now"},
+				"customers_cancel_plan": {"when": "now"}, "customers_keep_plan": {}, "customers_request_access": {"role": "support"},
+				"customers_end_access": {}, "customers_get": {},
+			} {
+				a := map[string]any{"workspace": id}
+				for k, v := range args {
+					a[k] = v
+				}
+				refused(t, other, tool, a, "not one of your customers")
+			}
+		}
+		if s, _ := b.LiveSubscription(ctx, "cust-bakery"); s == nil || s.Quantity != 3 || s.CancelAtPeriodEnd {
+			t.Fatalf("another reseller changed it: %+v", s)
+		}
+		c.ok("customers_end_access", ws)
+		if gs, _, _ := m.AccessGrants(ctx, partners.AccessQuery{TenantID: "cust-bakery", Status: partners.AccessRequested}); len(gs) != 0 {
+			t.Fatalf("still asked: %+v", gs)
+		}
+		refused(t, c, "customers_end_access", ws, "no access")
+
+		// invitations
+		c.ok("customers_invite", map[string]any{"email": "owner@cafe.test", "name": "Cafe"})
+		out := c.ok("customers_invitations_list", nil)
+		if !strings.Contains(out, "o***@cafe.test") || strings.Contains(out, "owner@cafe.test") || !strings.Contains(out, `"state":"Waiting"`) {
+			t.Fatalf("invitations: %s", out)
+		}
+		if out := other.ok("customers_invitations_list", nil); !strings.Contains(out, `"total":0`) {
+			t.Fatalf("other's invitations: %s", out)
+		}
+		invs, _, _ := m.CustomerInvites(ctx, r1.ID, 1, 10)
+		refused(t, other, "customers_invitations_withdraw", map[string]any{"id": invs[0].ID}, "not found")
+		c.ok("customers_invitations_withdraw", map[string]any{"id": invs[0].ID})
+
+		// its brand
+		c.ok("partner_brand_update", map[string]any{"id": r1.ID, "values": map[string]any{"name": "One Retail", "primary_color": "#112233", "domain": "portal.one.test"}})
+		if out := c.ok("partner_brand_get", map[string]any{"id": r1.ID}); !strings.Contains(out, `"One Retail"`) || !strings.Contains(out, "TXT _gofilament-verify.portal.one.test = ") {
+			t.Fatalf("brand: %s", out)
+		}
+		refused(t, other, "partner_brand_update", map[string]any{"id": r1.ID, "values": map[string]any{"name": "Taken"}}, "")
+		if p, _ := m.Partner(ctx, r1.ID); p.Brand == nil || p.Brand.Name != "One Retail" {
+			t.Fatalf("brand: %+v", p.Brand)
+		}
+
+		// a suspended partner can't act
+		if _, err := m.Suspend(ctx, r1.ID, "late", "staff"); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, c, "customers_cancel_plan", with(map[string]any{"when": "now"}), "Nothing was changed")
+	})
+
+	t.Run("distributor manages resellers", func(t *testing.T) {
+		d1, d2 := mk(partners.Distributor, "Dist One", "ops@d1.test"), mk(partners.Distributor, "Dist Two", "ops@d2.test")
+		c, other := client(distPanel, "pat", d1.TenantID), client(distPanel, "pat", d2.TenantID)
+		c.t, other.t = t, t
+		out := c.ok("resellers_invite", map[string]any{"email": "shop@r1.test", "name": "R One", "billing": "partner_price"})
+		invs, _, _ := m.Invites(ctx, partners.Filter{})
+		i := slices.IndexFunc(invs, func(x *partners.Invite) bool { return x.Email == "shop@r1.test" })
+		if i < 0 || invs[i].ParentID != d1.ID || invs[i].Offer.BillingMode != partners.PartnerPrice {
+			t.Fatalf("invitation: %+v", invs)
+		}
+		inv := invs[i]
+		if strings.Contains(out, inv.ID) {
+			t.Fatalf("the invitation's token is in the answer: %s", out)
+		}
+		out = c.ok("resellers_invitations_list", nil)
+		if !strings.Contains(out, "s***@r1.test") || strings.Contains(out, inv.ID) || strings.Contains(out, "shop@r1.test") {
+			t.Fatalf("invitations: %s", out)
+		}
+		if out := other.ok("resellers_invitations_list", nil); !strings.Contains(out, `"total":0`) {
+			t.Fatalf("other's invitations: %s", out)
+		}
+		var list struct {
+			Items []struct{ Invitation string }
+		}
+		_ = json.Unmarshal([]byte(out), &list)
+		ref := map[string]any{"invitation": list.Items[0].Invitation}
+		refused(t, other, "resellers_invitations_withdraw", ref, "Not one of your invitations")
+		c.ok("resellers_invitations_withdraw", ref)
+		if _, err := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "R One", Email: "shop@r1.test", Invite: inv.ID}); err == nil {
+			t.Fatal("applied with a withdrawn invitation")
+		}
+
+		// its resellers' brands
+		iv, _, _ := m.InviteReseller(ctx, d1.ID, "shop@r2.test", "R Two")
+		r, err := m.Apply(ctx, partners.Application{Kind: partners.Reseller, Name: "R Two", Email: "shop@r2.test", Invite: iv.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		brand := map[string]any{"id": r.ID, "values": map[string]any{"name": "Two Retail"}}
+		c.ok("reseller_brands_update", brand)
+		if p, _ := m.Partner(ctx, r.ID); p.Brand == nil || p.Brand.Name != "Two Retail" {
+			t.Fatalf("brand: %+v", p.Brand)
+		}
+		if out := c.ok("reseller_brands_list", nil); !strings.Contains(out, `"R Two"`) || !strings.Contains(out, `"total":1`) {
+			t.Fatalf("reseller_brands_list: %s", out)
+		}
+		brand["values"] = map[string]any{"name": "Taken"}
+		refused(t, other, "reseller_brands_update", brand, "")
+		refused(t, other, "reseller_brands_get", map[string]any{"id": r.ID}, "")
+		// not through its own brand's tool either
+		refused(t, c, "partner_brand_update", brand, "")
+		// and nobody but a distributor has it
+		if names := client(resellerPanel, "pat", mk(partners.Reseller, "Plain", "ops@plain.test").TenantID).tools(); slices.ContainsFunc(names, func(n string) bool {
+			return strings.HasPrefix(n, "reseller_brands") || strings.HasPrefix(n, "resellers_")
+		}) {
+			t.Fatalf("reseller tools: %v", names)
 		}
 	})
 }

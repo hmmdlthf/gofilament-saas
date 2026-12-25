@@ -77,6 +77,27 @@ func (m *Manager) RequestAccess(ctx context.Context, partnerID, tenantID, role s
 	return g, nil
 }
 
+// NewCustomerAccess is the access a reseller has to a customer it creates
+// (Options.NewCustomerAccess).
+type NewCustomerAccess struct {
+	Role string // one of Options.AccessRoles
+	Days int
+}
+
+// grantNewCustomer gives the reseller that created a customer the app's
+// NewCustomerAccess there.
+func (m *Manager) grantNewCustomer(ctx context.Context, p *Partner, tenantID string) (*AccessGrant, error) {
+	now := m.now()
+	g := &AccessGrant{ID: newID("acs"), PartnerID: p.ID, TenantID: tenantID, Role: m.newAccess.Role, Days: m.newAccess.Days,
+		Note: "Set up the new account", Status: AccessActive, RequestedBy: p.Name, ApprovedBy: "system", ApprovedAt: now,
+		ExpiresAt: now.AddDate(0, 0, m.newAccess.Days), CreatedAt: now}
+	if err := m.create(ctx, g); err != nil {
+		return nil, err
+	}
+	m.dispatch(EventAccessApproved, Event{Partner: p, Access: g, Reason: "new customer"})
+	return g, nil
+}
+
 // AccessRoles are the roles partners may ask for (Options.AccessRoles).
 func (m *Manager) AccessRoles() map[string]string { return m.accessRoles }
 

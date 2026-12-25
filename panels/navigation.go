@@ -39,7 +39,7 @@ func ResellerMenu() []*filament.NavigationGroupDef {
 // DistributorMenu is the side menu of the distributor panel: every screen by its slug.
 func DistributorMenu() []*filament.NavigationGroupDef {
 	return []*filament.NavigationGroupDef{
-		filament.NavGroup("Resellers", "my-resellers", "partner-price-lists", "reseller-statements").Icon("office-building"),
+		filament.NavGroup("Resellers", "my-resellers", "reseller-brands", "partner-price-lists", "reseller-statements").Icon("office-building"),
 		filament.NavGroup("Earnings & bills", "partner-commissions", "partner-payouts", "partner-statements",
 			"partner-payment", "partner-payout-account").Icon("banknotes"),
 		filament.NavGroup("My program", "partner-program", "partner-agreements", "partner-brand").Icon("identification"),
