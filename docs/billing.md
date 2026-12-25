@@ -176,6 +176,7 @@ The customer screens and the admin screens show them. Put them in emails too.
 | Customers | details, plan and status, card on file, credit and card link, with Subscriptions and Invoices tabs |
 | Subscriptions | subscribe a customer; Change plan, Cancel (now or at period end), Keep, Retry payment, pay and checkout links; badge for past due |
 | Invoices | every customer invoice; Open, Pay link, Record payment (bank transfer), Void, Credit note |
+| Payments to confirm | only with `Options.Proofs` (section 7): the payments customers reported; Open receipt, Confirm, Reject; badge for those waiting |
 
 **`panels.Customer(panel, billing)`**, for tenants, in their own panel (the tenant is `ctx.Tenant()`):
 
@@ -208,7 +209,29 @@ panel.Resource(panels.CreditPacks(billing, sales, panels.CustomerOptions{}, nil)
 
 To sell credits by the month, make an add-on with a feature that your meter's `Free` reads.
 
-## 7. Events
+## 7. Payments customers report
+
+A customer who pays by bank transfer tells you: the amount, the reference, and photos or PDFs of the receipts. Staff check
+the account and press **Confirm**, which records the payment on the invoice, or **Reject** with a reason. Give `Options` a
+golaravel `proofs.Manager` that uses the same invoices:
+
+```go
+reported, _ := proofs.New(proofs.Options{Invoices: invoices, Store: proofStore, Events: ev})
+billing, _ := saas.New(saas.Options{ /* … */ Invoices: invoices, Proofs: reported})
+```
+
+Your pay page takes the customer's form and calls `billing.Proofs().Submit(saas.InvoiceContext(ctx), …)`. Then:
+
+- `panels.Admin` adds **Payments to confirm**, and each invoice has a **Payments sent** tab. Whoever may list the
+  resource (`CanViewAny`) may confirm and reject on it.
+- An invoice can have several payments, each with its own receipts and its own decision. Staff can confirm another amount
+  than the customer entered.
+- While one waits, staff can't record a payment by hand or void the invoice on the screens, and the customer can't cancel
+  the order it pays.
+- The tenants' invoices show the same tab without the buttons, with the reason of a rejected payment.
+- Accepting pays the invoice like any payment, so subscriptions, credit packs and add-ons follow.
+
+## 8. Events
 
 On `Options.Events`, with payload `saas.Event{Subscription, From, InvoiceID, Reason}`:
 
@@ -219,7 +242,7 @@ On `Options.Events`, with payload `saas.Event{Subscription, From, InvoiceID, Rea
 | `saas.subscription.plan_changed` | a plan change applied, or was scheduled |
 | `saas.subscription.payment_failed` | a charge failed: send the "update your card" email with `CardLink` |
 
-## 8. Testing
+## 9. Testing
 
 Everything runs against golaravel's test gateway with no account:
 

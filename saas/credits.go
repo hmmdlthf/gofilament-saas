@@ -111,11 +111,15 @@ func (s *CreditSales) Buy(ctx context.Context, tenant, pack string) (*invoice.In
 	if o.Open != nil {
 		same := o.Open.Meta[metaCredits] == amount && o.Open.Currency == o.Currency &&
 			len(o.Open.Lines) == 1 && o.Open.Lines[0].UnitAmount == o.Price
-		if same || o.Open.AmountPaid > 0 {
+		waits, err := s.b.paymentWaits(ctx, o.Open.ID)
+		if err != nil {
+			return nil, err
+		}
+		if same || waits || o.Open.AmountPaid > 0 {
 			return o.Open, nil
 		}
 		// the pack changed since: the old order would sell the old one
-		if _, err := s.b.invoices.Void(ictx(ctx), o.Open.ID, "Replaced by a new order"); err != nil {
+		if err := s.b.voidOrder(ctx, o.Open.ID, "Replaced by a new order"); err != nil {
 			return nil, err
 		}
 	}
@@ -133,7 +137,7 @@ func (s *CreditSales) Buy(ctx context.Context, tenant, pack string) (*invoice.In
 }
 
 // CancelOrder voids the tenant's unpaid order of a pack. An order with a
-// payment on it stays.
+// payment on it, or one waiting to be confirmed, stays.
 func (s *CreditSales) CancelOrder(ctx context.Context, tenant, pack string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -148,7 +152,7 @@ func (s *CreditSales) CancelOrder(ctx context.Context, tenant, pack string) erro
 		if inv.AmountPaid > 0 {
 			return fmt.Errorf("%w: part of this order is paid", ErrStatus)
 		}
-		if _, err := s.b.invoices.Void(ictx(ctx), inv.ID, "Canceled by the customer"); err != nil {
+		if err := s.b.voidOrder(ctx, inv.ID, "Canceled by the customer"); err != nil {
 			return err
 		}
 	}

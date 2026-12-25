@@ -17,6 +17,7 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/features"
 	"github.com/hmmdlthf/golaravel/pkg/golaravel"
 	"github.com/hmmdlthf/golaravel/pkg/invoice"
+	"github.com/hmmdlthf/golaravel/pkg/invoice/proofs"
 	"github.com/hmmdlthf/golaravel/pkg/payment"
 	"github.com/hmmdlthf/golaravel/pkg/privacy"
 )
@@ -39,8 +40,12 @@ func newApp(t *testing.T) *testApp {
 		Settings: map[string]string{"signing_secret": "s"}})
 	inv := invoice.New(invoice.Options{Events: ev})
 	iss, _ := inv.SaveIssuer(ctx, &invoice.Issuer{Party: invoice.Party{Name: "Acme SaaS"}})
+	pr, err := proofs.New(proofs.Options{Invoices: inv, Disk: testDisk(t), Events: ev})
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, err := saas.New(saas.Options{Store: saas.NewMemoryStore(), Payments: pay, Invoices: inv, IssuerID: iss.ID,
-		GatewayID: "test", Events: ev, LinkKey: []byte("k"), BaseURL: "https://app.test"})
+		GatewayID: "test", Events: ev, Proofs: pr, LinkKey: []byte("k"), BaseURL: "https://app.test"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,10 +56,14 @@ func (b *Billing) BuyAddon(ctx context.Context, tenant, key string) (*invoice.In
 		return nil, err
 	}
 	if open != nil {
-		if open.AmountPaid > 0 || (open.Currency == s.Currency && len(open.Lines) == 1 && open.Lines[0].UnitAmount == price) {
+		waits, err := b.paymentWaits(ctx, open.ID)
+		if err != nil {
+			return nil, err
+		}
+		if waits || open.AmountPaid > 0 || (open.Currency == s.Currency && len(open.Lines) == 1 && open.Lines[0].UnitAmount == price) {
 			return open, nil
 		}
-		if _, err := b.invoices.Void(ictx(ctx), open.ID, "Replaced by a new order"); err != nil {
+		if err := b.voidOrder(ctx, open.ID, "Replaced by a new order"); err != nil {
 			return nil, err
 		}
 	}
@@ -87,7 +91,7 @@ func (b *Billing) AddonOrder(ctx context.Context, tenant, key string) (*invoice.
 }
 
 // CancelAddonOrder voids the tenant's unpaid order of a one-time add-on. An
-// order with a payment on it stays.
+// order with a payment on it, or one waiting to be confirmed, stays.
 func (b *Billing) CancelAddonOrder(ctx context.Context, tenant, key string) error {
 	b.orders.Lock()
 	defer b.orders.Unlock()
@@ -98,8 +102,7 @@ func (b *Billing) CancelAddonOrder(ctx context.Context, tenant, key string) erro
 	if inv.AmountPaid > 0 {
 		return fmt.Errorf("%w: part of this order is paid", ErrStatus)
 	}
-	_, err = b.invoices.Void(ictx(ctx), inv.ID, "Canceled by the customer")
-	return err
+	return b.voidOrder(ctx, inv.ID, "Canceled by the customer")
 }
 
 // addonPaid gives the customer the one-time add-on a paid invoice sold.

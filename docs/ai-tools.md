@@ -28,6 +28,24 @@ Pass the same `CustomerOptions` the screens got. Partner programs bring their ow
 Lists take `limit` (1–50, default 20) and `cursor` and return `{items, next_cursor, total}`. Money is a decimal
 string next to its currency.
 
+## Branding
+
+The brand screens are marked for AI apps (gofilament `MCP()`), so with `MCPOptions.Resources: true` the connector also
+has `partner_brand_*` (a reseller's or distributor's own brand) and, for distributors, `reseller_brands_*` (their
+resellers' brands): `list`, `get`, `form`, `update`, and `action` with `verify` and `serve` for the custom domain.
+`get` gives the DNS records the domain still needs. Images are set by address; uploading stays in the panel. Set
+`AgentOptions.AI` to the same `ToolOptions` as the provider.
+
+## Changes
+
+- The tools that change data need AI change on `ToolOptions.Change` (default the screens' `<slug>.create` and
+  `<slug>.update`). gofilament has AI change off for everyone until it is switched on for a role.
+- Ordering, changing, canceling and keeping a plan are `Destructive`: the app's confirm policy (`MCPOptions.Confirm`)
+  asks the person first, with what will happen.
+- Every one works on the signed-in partner's own records only: a customer it is the partner of now, its own
+  invitations, a reseller whose distributor it is. A suspended partner can't use them.
+- `ToolOptions.EmailOff` lets an app without email refuse the tools that only work through one.
+
 ## Permissions
 
 Every tool names a permission and an area, so gofilament's AI permissions (role AI read, workspace switches,
