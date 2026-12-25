@@ -5,6 +5,7 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Accounting (`saasbooks`)**: journal entries for everything the SaaS earns and pays (invoices, payments, refunds, partner earnings and payouts, prepaid balances, the AI provider's cost by day), and books for every agent, reseller and distributor. See `docs/accounting.md`.
 - **One-time add-ons**: an add-on with a price paid once (`AddonPrice.Once`, "One-time price" on the platform). Customers
   buy it under Add-ons with an ordinary invoice, and own it as soon as that is paid: it stays through renewals, plan
   changes and new subscriptions. `Billing.BuyAddon`, `AddonOrder`, `CancelAddonOrder`, `Addon.OneTime` and
