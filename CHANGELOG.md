@@ -5,6 +5,7 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Accounting (`saasbooks`)**: journal entries for everything the SaaS earns and pays (invoices, payments, refunds, partner earnings and payouts, prepaid balances, the AI provider's cost by day), and books for every agent, reseller and distributor. See `docs/accounting.md`.
 - **AI apps can manage partners' accounts** ([docs/ai-tools.md](docs/ai-tools.md)). `ResellerTools`: create and invite customers, see
   the plans, order, change, cancel and keep a customer's plan, ask for access and end it. `DistributorTools`: invite
   resellers and follow or withdraw the invitations. They need AI change on `ToolOptions.Change`; plan changes are

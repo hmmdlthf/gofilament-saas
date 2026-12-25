@@ -45,6 +45,8 @@ SaaS billing for [GoFilament](https://github.com/hmmdlthf/gofilament) apps, buil
   - GDAP-style access to customers' panels, approved by the customer and time-limited.
 - **AI connector tools** (for gofilament `Panel.MCP`): billing for the super admin and for a workspace (read-only), and each partner's customers, earnings and referrals; resellers manage their customers, distributors their resellers, and both their branding. A reseller's AI also works in client workspaces through their delegated access. See [docs/ai-tools.md](docs/ai-tools.md).
 
+- **Accounting:** a journal and reports for the platform and for every partner, filled by billing, the partner program and the AI meter. See [docs/accounting.md](docs/accounting.md).
+
 See **[docs/billing.md](docs/billing.md)** and **[docs/partners.md](docs/partners.md)**.
 
 - **Tree billing:** each account in a tree bills the accounts directly below it, with proofs of payment and standing. See [docs/tree-billing.md](docs/tree-billing.md).
