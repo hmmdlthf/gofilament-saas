@@ -13,8 +13,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/golaravel/gofilament-affiliates/partnerpanels"
+	"github.com/golaravel/gofilament-affiliates/partners"
 	"github.com/golaravel/gofilament-saas/panels"
-	"github.com/golaravel/gofilament-saas/partners"
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/gofilament/pkg/filament"
 	"github.com/golaravel/gofilament/pkg/widgets"
@@ -171,7 +172,7 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 
 	platform := panel("platform", false)
 	panels.Admin(platform, billing)
-	panels.PartnersAdmin(platform, pm)
+	partnerpanels.PartnersAdmin(platform, pm)
 
 	// The customers' panel: partners may be granted access (DelegatedAccess
 	// needs Roles on the panel).
@@ -186,17 +187,17 @@ func Build(now time.Time, flutter fs.FS) (*App, error) {
 	customers.Roles(roles)
 	panels.Customer(customers, billing)
 	customers.Widgets(customerDashboard(billing))
-	panels.CustomerPartner(customers, pm)
-	panels.WhiteLabel(customers, pm)
-	open := panels.DelegatedAccess(customers, pm, panels.DelegatedAccessOptions{ReturnURL: "/reseller"})
+	partnerpanels.CustomerPartner(customers, pm)
+	partnerpanels.WhiteLabel(customers, pm)
+	open := partnerpanels.DelegatedAccess(customers, pm, partnerpanels.DelegatedAccessOptions{ReturnURL: "/reseller"})
 
 	agent := panel("agent", true)
-	panels.Agent(agent, pm)
+	partnerpanels.Agent(agent, pm)
 	reseller := panel("reseller", true)
-	panels.Reseller(reseller, pm, panels.AgentOptions{OpenCustomer: open})
-	panels.WhiteLabel(reseller, pm, panels.WhiteLabelOptions{Partners: true})
+	partnerpanels.Reseller(reseller, pm, partnerpanels.AgentOptions{OpenCustomer: open})
+	partnerpanels.WhiteLabel(reseller, pm, partnerpanels.WhiteLabelOptions{Partners: true})
 	distributor := panel("distributor", true)
-	panels.Distributor(distributor, pm)
+	partnerpanels.Distributor(distributor, pm)
 
 	eng := golaravel.New()
 	eng.Router.Use(pm.TrackReferrals, interceptOnboarding)

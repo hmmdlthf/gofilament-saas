@@ -1,12 +1,14 @@
 package panels
 
 import (
+	"math"
 	"sort"
 	"strconv"
 
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/gofilament/pkg/filament"
 	"github.com/golaravel/gofilament/pkg/widgets"
+	"github.com/hmmdlthf/golaravel/pkg/payment"
 )
 
 // The billing charts of a super admin dashboard. Admin does not add them:
@@ -100,4 +102,9 @@ func PlansChart(b *saas.Billing) *widgets.ChartWidget {
 			}
 			return widgets.ChartData{Labels: labels, Datasets: []widgets.ChartDataset{set}}
 		})
+}
+
+// majorUnits is an amount in minor units as a number of major units.
+func majorUnits(amount int64, currency string) float64 {
+	return float64(amount) / math.Pow10(payment.Exponent(currency))
 }

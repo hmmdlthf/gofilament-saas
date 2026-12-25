@@ -77,6 +77,16 @@ func (b *Billing) Addon(ctx context.Context, id string) (*Addon, error) {
 	return b.store.Addon(ctx, id)
 }
 
+// AddonName is the name of the add-on with key, "" when there is none
+// (billing.Addons, for the partner screens).
+func (b *Billing) AddonName(ctx context.Context, key string) string {
+	a, err := b.AddonByKey(ctx, key)
+	if err != nil {
+		return ""
+	}
+	return a.Name
+}
+
 // AddonByKey returns an add-on by key.
 func (b *Billing) AddonByKey(ctx context.Context, key string) (*Addon, error) {
 	return b.store.AddonByKey(ctx, key)

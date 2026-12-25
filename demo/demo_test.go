@@ -12,7 +12,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/golaravel/gofilament-saas/partners"
+	"github.com/golaravel/gofilament-affiliates/partners"
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/hmmdlthf/golaravel/pkg/invoice"
 	"github.com/hmmdlthf/golaravel/pkg/payment"
