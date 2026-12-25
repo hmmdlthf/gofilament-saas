@@ -5,8 +5,9 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
-<<<<<<< HEAD
-=======
+- **A tenant's billing on the app's own tenant screen**: `panels.TenantTabs` gives its Subscription, Invoices and Billing
+  contact tabs, with every action of the separate screens, and `panels.TenantPlan` its plan for a column of the list.
+  `AdminOptions{OnTenant: true}` leaves out the Customers and Subscriptions screens they replace.
 - **Accounting (`saasbooks`)**: journal entries for everything the SaaS earns and pays (invoices, payments, refunds, partner earnings and payouts, prepaid balances, the AI provider's cost by day), and books for every agent, reseller and distributor. See `docs/accounting.md`.
 - **AI apps can manage partners' accounts** ([docs/ai-tools.md](docs/ai-tools.md)). `ResellerTools`: create and invite customers, see
   the plans, order, change, cancel and keep a customer's plan, ask for access and end it. `DistributorTools`: invite
@@ -20,7 +21,6 @@ All notable changes to **gofilament-saas** are documented here. The format follo
   arrows, each opening its screen. `AgentMap`, `ResellerMap` and `DistributorMap` return the maps. Declare one with
   blocks of your own added (`Panel.WorkflowMap`) before `Agent`, `Reseller` or `Distributor` and it is used instead.
   Panels with `AgentOptions.NavigationGroup` don't get it.
->>>>>>> origin/main
 - **Payments customers report** (`saas.Options.Proofs`, golaravel's `pkg/invoice/proofs`): a bank transfer the customer
   made, with the amount, the reference and photos or PDFs of the receipts, as many as an invoice needs. Staff get
   *Payments to confirm*, with the number waiting in the menu, and a *Payments sent* tab on each invoice, with Confirm and

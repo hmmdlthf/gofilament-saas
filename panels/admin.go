@@ -38,9 +38,10 @@ const timeLayout = "2006-01-02"
 
 // AdminResources are the super admin screens.
 type AdminResources struct {
-	Plans         *filament.BaseResource[*PlanRow]
-	Addons        *filament.BaseResource[*AddonRow]
-	Prices        *filament.BaseResource[*PriceRow]
+	Plans  *filament.BaseResource[*PlanRow]
+	Addons *filament.BaseResource[*AddonRow]
+	Prices *filament.BaseResource[*PriceRow]
+	// Customers and Subscriptions are nil with AdminOptions.OnTenant.
 	Customers     *filament.BaseResource[*CustomerRow]
 	Subscriptions *filament.BaseResource[*SubscriptionRow]
 	Invoices      *filament.BaseResource[*InvoiceRow]
@@ -49,11 +50,28 @@ type AdminResources struct {
 	Dashboard *widgets.StatsOverviewWidget
 }
 
+// AdminOptions configure Admin.
+type AdminOptions struct {
+	// OnTenant leaves out the Customers and Subscriptions screens
+	// (AdminResources.Customers and Subscriptions are nil), for an app that
+	// shows them on its own tenant screen with TenantTabs.
+	OnTenant bool
+}
+
 // Admin adds the billing screens to a central (super admin) panel.
-func Admin(p *filament.Panel, b *saas.Billing) AdminResources {
-	r := AdminResources{Plans: PlansResource(b), Addons: AddonsResource(b), Prices: PricesResource(b), Customers: CustomersResource(b),
-		Subscriptions: SubscriptionsResource(b), Invoices: InvoicesResource(b, nil), Dashboard: DashboardWidget(b)}
-	p.Resource(r.Plans).Resource(r.Addons).Resource(r.Prices).Resource(r.Customers).Resource(r.Subscriptions).Resource(r.Invoices)
+func Admin(p *filament.Panel, b *saas.Billing, opts ...AdminOptions) AdminResources {
+	var o AdminOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	r := AdminResources{Plans: PlansResource(b), Addons: AddonsResource(b), Prices: PricesResource(b),
+		Invoices: InvoicesResource(b, nil), Dashboard: DashboardWidget(b)}
+	p.Resource(r.Plans).Resource(r.Addons).Resource(r.Prices)
+	if !o.OnTenant {
+		r.Customers, r.Subscriptions = CustomersResource(b), SubscriptionsResource(b)
+		p.Resource(r.Customers).Resource(r.Subscriptions)
+	}
+	p.Resource(r.Invoices)
 	if b.Proofs() != nil {
 		r.Payments = PaymentsResource(b)
 		p.Resource(r.Payments)
@@ -606,6 +624,31 @@ var statusColors = map[string]string{"incomplete": "warning", "trialing": "info"
 var statusLabels = map[string]string{"incomplete": "Incomplete", "trialing": "Trial", "active": "Active", "past_due": "Past due",
 	"canceled": "Canceled", "ended": "Ended", "none": "No plan"}
 
+// customerFields are a customer's billing details, as invoices show them.
+func customerFields() []forms.Component {
+	return []forms.Component{
+		forms.TextInput("name").Label("Name").Required(),
+		forms.TextInput("email").Label("Billing email").Email(),
+		forms.TextInput("country").Label("Country"),
+		forms.TextInput("tax_id").Label("Tax ID"),
+		forms.TextInput("currency").Label("Currency"),
+		forms.Textarea("address").Label("Address"),
+	}
+}
+
+func updateCustomer(ctx *filament.Context, b *saas.Billing, id string, data map[string]any) error {
+	_, err := b.UpdateCustomer(ctx.GoContext(), id, func(c *saas.Customer) error {
+		c.Name, c.Email, c.Country, c.TaxID, c.Address = str(data["name"]), str(data["email"]), str(data["country"]),
+			str(data["tax_id"]), str(data["address"])
+		c.Currency = strings.ToUpper(str(data["currency"]))
+		return nil
+	})
+	if err != nil {
+		return fieldErr("name", err)
+	}
+	return nil
+}
+
 // CustomersResource is the "Customers" resource.
 func CustomersResource(b *saas.Billing) *filament.BaseResource[*CustomerRow] {
 	res := filament.NewResource[*CustomerRow]("customers").
@@ -624,21 +667,13 @@ func CustomersResource(b *saas.Billing) *filament.BaseResource[*CustomerRow] {
 			tables.TextColumn[*CustomerRow]("card_on_file").Label("Card").ToggledHiddenByDefault(true),
 		).Actions(
 			tables.ViewAction[*CustomerRow](), tables.EditAction[*CustomerRow](),
-			tables.Action[*CustomerRow]("card_link").Label("Card link").Icon("heroicon-credit-card").
-				Visible(func(c *CustomerRow) bool { return c.CardLink != "" }).
-				URL(func(c *CustomerRow) string { return c.CardLink }),
+			cardLinkAction(),
 		)
 	})
 	res.Form(func(f *forms.Form) *forms.Form {
-		return f.Schema(forms.Section("Customer").Columns(2).Schema(
+		return f.Schema(forms.Section("Customer").Columns(2).Schema(append([]forms.Component{
 			forms.TextInput("tenant_id").Label("Tenant").Required().HelperText("The tenant key this customer pays for. Can't be changed later."),
-			forms.TextInput("name").Label("Name").Required(),
-			forms.TextInput("email").Label("Billing email").Email(),
-			forms.TextInput("country").Label("Country"),
-			forms.TextInput("tax_id").Label("Tax ID"),
-			forms.TextInput("currency").Label("Currency"),
-			forms.Textarea("address").Label("Address"),
-		))
+		}, customerFields()...)...))
 	})
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
 		return i.Schema(infolists.Section("Customer").Columns(3).Schema(
@@ -687,16 +722,7 @@ func CustomersResource(b *saas.Billing) *filament.BaseResource[*CustomerRow] {
 		return nil
 	})
 	res.OnUpdate(func(ctx *filament.Context, id string, data map[string]any) error {
-		_, err := b.UpdateCustomer(ctx.GoContext(), id, func(c *saas.Customer) error {
-			c.Name, c.Email, c.Country, c.TaxID, c.Address = str(data["name"]), str(data["email"]), str(data["country"]),
-				str(data["tax_id"]), str(data["address"])
-			c.Currency = strings.ToUpper(str(data["currency"]))
-			return nil
-		})
-		if err != nil {
-			return fieldErr("name", err)
-		}
-		return nil
+		return updateCustomer(ctx, b, id, data)
 	})
 	res.OnList(func(ctx *filament.Context, search, _, _ string, page, perPage int, _ map[string]string) ([]*CustomerRow, int, error) {
 		list, n, err := b.Customers(ctx.GoContext(), saas.CustomerQuery{Search: search, Page: page, PerPage: perPage})
@@ -773,16 +799,7 @@ func subscriptionRow(ctx context.Context, b *saas.Billing, s *saas.Subscription)
 	}
 	if !s.CurrentPeriodEnd.IsZero() {
 		row.PeriodText = s.CurrentPeriodStart.Format(timeLayout) + " – " + s.CurrentPeriodEnd.Format(timeLayout)
-		if s.Status.Live() {
-			switch {
-			case s.CancelAtPeriodEnd:
-				row.Renews = "Ends " + s.CurrentPeriodEnd.Format(timeLayout)
-			case s.Status == saas.Trialing:
-				row.Renews = "Trial ends " + s.CurrentPeriodEnd.Format(timeLayout)
-			default:
-				row.Renews = "Renews " + s.CurrentPeriodEnd.Format(timeLayout)
-			}
-		}
+		row.Renews = nextText(s)
 	}
 	if s.PendingPriceID != "" {
 		if pr, err := b.Price(ctx, s.PendingPriceID); err == nil {
@@ -818,6 +835,34 @@ func subscriptionColumns(t *tables.Table[*SubscriptionRow]) *tables.Table[*Subsc
 	)
 }
 
+// subscribeFields are the fields of a new subscription, besides whose it is.
+func subscribeFields(b *saas.Billing) []forms.Component {
+	return []forms.Component{
+		forms.Select("price_id").Label("Plan and price").Required().OptionsUsing(priceOptions(b, false)),
+		forms.Select("addons").Label("Add-ons").Multiple().OptionsUsing(addonOptions(b, false)),
+		forms.TextInput("quantity").Label("Seats").Numeric().Default("1"),
+		forms.TextInput("trial_days").Label("Trial days").Numeric().HelperText("Blank uses the plan's trial."),
+	}
+}
+
+// subscribe starts a subscription from subscribeFields; a refusal is shown
+// on errField.
+func subscribe(ctx *filament.Context, b *saas.Billing, customerID, errField string, data map[string]any) error {
+	q, _ := strconv.Atoi(str(data["quantity"]))
+	req := saas.SubscribeRequest{PriceID: str(data["price_id"]), Addons: parseAddonKeys(data["addons"]), Quantity: q, Meta: map[string]string{"created_by": actor(ctx.GoContext())}}
+	if t := str(data["trial_days"]); t != "" {
+		n, err := strconv.Atoi(t)
+		if err != nil || n < 0 {
+			return fieldErr("trial_days", errors.New("enter a number of days"))
+		}
+		req.TrialDays = &n
+	}
+	if _, err := b.Subscribe(ctx.GoContext(), customerID, req); err != nil {
+		return fieldErr(errField, err)
+	}
+	return nil
+}
+
 // SubscriptionsResource is the "Subscriptions" resource.
 func SubscriptionsResource(b *saas.Billing) *filament.BaseResource[*SubscriptionRow] {
 	res := filament.NewResource[*SubscriptionRow]("subscriptions").
@@ -834,7 +879,7 @@ func SubscriptionsResource(b *saas.Billing) *filament.BaseResource[*Subscription
 			subscriptionActions(b, false)...)...)
 	})
 	res.Form(func(f *forms.Form) *forms.Form {
-		return f.Schema(forms.Section("Subscribe a customer").Columns(2).Schema(
+		return f.Schema(forms.Section("Subscribe a customer").Columns(2).Schema(append([]forms.Component{
 			forms.Select("customer_id").Label("Customer").Required().OptionsUsing(func(ctx context.Context) []forms.Option {
 				list, _, _ := b.Customers(ctx, saas.CustomerQuery{PerPage: 1000})
 				var out []forms.Option
@@ -843,11 +888,7 @@ func SubscriptionsResource(b *saas.Billing) *filament.BaseResource[*Subscription
 				}
 				return out
 			}),
-			forms.Select("price_id").Label("Plan and price").Required().OptionsUsing(priceOptions(b, false)),
-			forms.Select("addons").Label("Add-ons").Multiple().OptionsUsing(addonOptions(b, false)),
-			forms.TextInput("quantity").Label("Seats").Numeric().Default("1"),
-			forms.TextInput("trial_days").Label("Trial days").Numeric().HelperText("Blank uses the plan's trial."),
-		))
+		}, subscribeFields(b)...)...))
 	})
 	res.Infolist(func(i *infolists.Infolist) *infolists.Infolist {
 		return i.Schema(infolists.Section("Subscription").Columns(3).Schema(
@@ -877,19 +918,7 @@ func SubscriptionsResource(b *saas.Billing) *filament.BaseResource[*Subscription
 		})
 	res.Relations(invs)
 	res.OnCreate(func(ctx *filament.Context, data map[string]any) error {
-		q, _ := strconv.Atoi(str(data["quantity"]))
-		req := saas.SubscribeRequest{PriceID: str(data["price_id"]), Addons: parseAddonKeys(data["addons"]), Quantity: q, Meta: map[string]string{"created_by": actor(ctx.GoContext())}}
-		if t := str(data["trial_days"]); t != "" {
-			n, err := strconv.Atoi(t)
-			if err != nil || n < 0 {
-				return fieldErr("trial_days", errors.New("enter a number of days"))
-			}
-			req.TrialDays = &n
-		}
-		if _, err := b.Subscribe(ctx.GoContext(), str(data["customer_id"]), req); err != nil {
-			return fieldErr("customer_id", err)
-		}
-		return nil
+		return subscribe(ctx, b, str(data["customer_id"]), "customer_id", data)
 	})
 	res.OnList(func(ctx *filament.Context, search, _, _ string, page, perPage int, filters map[string]string) ([]*SubscriptionRow, int, error) {
 		list, n, err := b.Subscriptions(ctx.GoContext(), saas.SubscriptionQuery{Search: search, Status: saas.Status(filters["status"]),
@@ -1098,6 +1127,87 @@ func waitingColumns(b *saas.Billing, t *tables.Table[*InvoiceRow]) *tables.Table
 	return t
 }
 
+// invoiceActions are the row actions on an invoice; staff adds what a
+// customer can't do itself.
+func invoiceActions(b *saas.Billing, staff bool) []*tables.TableAction[*InvoiceRow] {
+	acts := []*tables.TableAction[*InvoiceRow]{
+		tables.Action[*InvoiceRow]("open").Label("Open invoice").Icon("heroicon-document-arrow-down").
+			Visible(func(i *InvoiceRow) bool { return i.ViewLink != "" }).
+			URL(func(i *InvoiceRow) string { return i.ViewLink }),
+		tables.Action[*InvoiceRow]("pay").Label("Pay").Icon("heroicon-banknotes").Color("primary").
+			Visible(func(i *InvoiceRow) bool { return i.PayLink != "" }).
+			URL(func(i *InvoiceRow) string { return i.PayLink }),
+	}
+	if staff {
+		acts = append(acts,
+			tables.Action[*InvoiceRow]("mark_paid").Label("Record payment").Icon("heroicon-check-circle").Color("success").
+				Visible(func(i *InvoiceRow) bool {
+					// a reported payment is confirmed, not typed in again
+					return (i.Status == invoice.Open || i.Status == invoice.Uncollectible) && i.Waiting == 0
+				}).
+				ModalHeading("Record a payment received outside the gateway").
+				Form(func(f *forms.Form) *forms.Form {
+					return f.Schema(
+						forms.TextInput("reference").Label("Reference (bank transfer, cheque)").Required(),
+						forms.TextInput("amount").Label("Amount").HelperText("Blank: the whole amount due."),
+					)
+				}).
+				Handle(func(ctx context.Context, i *InvoiceRow, data map[string]any) error {
+					amount := i.AmountDue
+					if a := str(data["amount"]); a != "" {
+						v, err := payment.ParseDecimal(a, i.Currency)
+						if err != nil {
+							return errors.New("enter an amount, e.g. 29.00")
+						}
+						amount = v
+					}
+					_, err := b.Invoices().RecordPayment(saas.InvoiceContext(ctx), i.ID, invoice.PaymentRecord{
+						Ref: str(data["reference"]), Amount: amount, Method: "manual", Note: "Recorded by " + actor(ctx)})
+					return plainErr(err)
+				}).SuccessMessage("Payment recorded"),
+			tables.Action[*InvoiceRow]("void").Label("Void").Icon("heroicon-no-symbol").Color("danger").
+				Visible(func(i *InvoiceRow) bool { return i.Status == invoice.Open && i.AmountPaid == 0 && i.Waiting == 0 }).
+				Form(func(f *forms.Form) *forms.Form { return f.Schema(forms.Textarea("reason").Label("Why").Required()) }).
+				Handle(func(ctx context.Context, i *InvoiceRow, data map[string]any) error {
+					_, err := b.Invoices().Void(saas.InvoiceContext(ctx), i.ID, str(data["reason"])+" ("+actor(ctx)+")")
+					return plainErr(err)
+				}).SuccessMessage("Voided"),
+			tables.Action[*InvoiceRow]("credit").Label("Credit note").Icon("heroicon-receipt-refund").Color("danger").
+				Visible(func(i *InvoiceRow) bool {
+					return (i.Status == invoice.Paid || i.Status == invoice.Open) && i.AmountCredited < i.Total
+				}).
+				ModalHeading("Credit the whole invoice").
+				ModalDescription("Issues a credit note for what isn't credited yet. Refund a paid invoice from the payments screen.").
+				Form(func(f *forms.Form) *forms.Form { return f.Schema(forms.Textarea("reason").Label("Why").Required()) }).
+				Handle(func(ctx context.Context, i *InvoiceRow, data map[string]any) error {
+					_, _, err := b.Invoices().CreditNote(saas.InvoiceContext(ctx), i.ID, nil, str(data["reason"]))
+					return plainErr(err)
+				}).SuccessMessage("Credit note issued"),
+		)
+	}
+	return acts
+}
+
+// invoiceList lists a tenant's invoices of every kind (all customers' with
+// tenant ""), newest first, without drafts.
+func invoiceList(ctx context.Context, b *saas.Billing, tenant string, status invoice.Status, page, perPage int) ([]*InvoiceRow, int, error) {
+	q := invoice.Query{CustomerID: tenant, Kind: invoice.KindInvoice, Status: status, Limit: perPage}
+	if perPage > 0 && page > 1 {
+		q.Offset = (page - 1) * perPage
+	}
+	list, n, err := b.Invoices().Invoices(saas.InvoiceContext(ctx), q)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := make([]*InvoiceRow, 0, len(list))
+	for _, inv := range list {
+		if inv.Status != invoice.Draft {
+			rows = append(rows, invoiceRow(b, inv))
+		}
+	}
+	return rows, n, markWaiting(ctx, b, rows...)
+}
+
 // InvoicesResource is the "Invoices" resource: every customer's, or one
 // tenant's when tenantOf is set (the customer billing screens).
 func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) string) *filament.BaseResource[*InvoiceRow] {
@@ -1122,62 +1232,7 @@ func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) stri
 		res.Relations(invoiceProofs(m, may))
 	}
 	res.Table(func(t *tables.Table[*InvoiceRow]) *tables.Table[*InvoiceRow] {
-		acts := []*tables.TableAction[*InvoiceRow]{
-			tables.ViewAction[*InvoiceRow](),
-			tables.Action[*InvoiceRow]("open").Label("Open invoice").Icon("heroicon-document-arrow-down").
-				Visible(func(i *InvoiceRow) bool { return i.ViewLink != "" }).
-				URL(func(i *InvoiceRow) string { return i.ViewLink }),
-			tables.Action[*InvoiceRow]("pay").Label("Pay").Icon("heroicon-banknotes").Color("primary").
-				Visible(func(i *InvoiceRow) bool { return i.PayLink != "" }).
-				URL(func(i *InvoiceRow) string { return i.PayLink }),
-		}
-		if staff {
-			acts = append(acts,
-				tables.Action[*InvoiceRow]("mark_paid").Label("Record payment").Icon("heroicon-check-circle").Color("success").
-					Visible(func(i *InvoiceRow) bool {
-						// a reported payment is confirmed, not typed in again
-						return (i.Status == invoice.Open || i.Status == invoice.Uncollectible) && i.Waiting == 0
-					}).
-					ModalHeading("Record a payment received outside the gateway").
-					Form(func(f *forms.Form) *forms.Form {
-						return f.Schema(
-							forms.TextInput("reference").Label("Reference (bank transfer, cheque)").Required(),
-							forms.TextInput("amount").Label("Amount").HelperText("Blank: the whole amount due."),
-						)
-					}).
-					Handle(func(ctx context.Context, i *InvoiceRow, data map[string]any) error {
-						amount := i.AmountDue
-						if a := str(data["amount"]); a != "" {
-							v, err := payment.ParseDecimal(a, i.Currency)
-							if err != nil {
-								return errors.New("enter an amount, e.g. 29.00")
-							}
-							amount = v
-						}
-						_, err := b.Invoices().RecordPayment(saas.InvoiceContext(ctx), i.ID, invoice.PaymentRecord{
-							Ref: str(data["reference"]), Amount: amount, Method: "manual", Note: "Recorded by " + actor(ctx)})
-						return plainErr(err)
-					}).SuccessMessage("Payment recorded"),
-				tables.Action[*InvoiceRow]("void").Label("Void").Icon("heroicon-no-symbol").Color("danger").
-					Visible(func(i *InvoiceRow) bool { return i.Status == invoice.Open && i.AmountPaid == 0 && i.Waiting == 0 }).
-					Form(func(f *forms.Form) *forms.Form { return f.Schema(forms.Textarea("reason").Label("Why").Required()) }).
-					Handle(func(ctx context.Context, i *InvoiceRow, data map[string]any) error {
-						_, err := b.Invoices().Void(saas.InvoiceContext(ctx), i.ID, str(data["reason"])+" ("+actor(ctx)+")")
-						return plainErr(err)
-					}).SuccessMessage("Voided"),
-				tables.Action[*InvoiceRow]("credit").Label("Credit note").Icon("heroicon-receipt-refund").Color("danger").
-					Visible(func(i *InvoiceRow) bool {
-						return (i.Status == invoice.Paid || i.Status == invoice.Open) && i.AmountCredited < i.Total
-					}).
-					ModalHeading("Credit the whole invoice").
-					ModalDescription("Issues a credit note for what isn't credited yet. Refund a paid invoice from the payments screen.").
-					Form(func(f *forms.Form) *forms.Form { return f.Schema(forms.Textarea("reason").Label("Why").Required()) }).
-					Handle(func(ctx context.Context, i *InvoiceRow, data map[string]any) error {
-						_, _, err := b.Invoices().CreditNote(saas.InvoiceContext(ctx), i.ID, nil, str(data["reason"]))
-						return plainErr(err)
-					}).SuccessMessage("Credit note issued"),
-			)
-		}
+		acts := append([]*tables.TableAction[*InvoiceRow]{tables.ViewAction[*InvoiceRow]()}, invoiceActions(b, staff)...)
 		return waitingColumns(b, t).Filters(
 			tables.SelectFilter("status").Label("Status").Options(invoiceStatusLabels),
 		).Actions(acts...)
@@ -1209,21 +1264,7 @@ func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) stri
 		if tenantOf != nil && tenant == "" {
 			return nil, 0, nil
 		}
-		q := invoice.Query{CustomerID: tenant, Kind: invoice.KindInvoice, Status: invoice.Status(filters["status"]), Limit: perPage}
-		if perPage > 0 && page > 1 {
-			q.Offset = (page - 1) * perPage
-		}
-		list, n, err := b.Invoices().Invoices(saas.InvoiceContext(ctx.GoContext()), q)
-		if err != nil {
-			return nil, 0, err
-		}
-		rows := make([]*InvoiceRow, 0, len(list))
-		for _, inv := range list {
-			if inv.Status != invoice.Draft {
-				rows = append(rows, invoiceRow(b, inv))
-			}
-		}
-		return rows, n, markWaiting(ctx.GoContext(), b, rows...)
+		return invoiceList(ctx.GoContext(), b, tenant, invoice.Status(filters["status"]), page, perPage)
 	})
 	res.OnFind(func(ctx *filament.Context, id string) (*InvoiceRow, error) {
 		inv, err := b.Invoices().Invoice(saas.InvoiceContext(ctx.GoContext()), id)
