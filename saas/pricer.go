@@ -8,23 +8,6 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
-// LineCost is the invoice line meta key holding what a line costs its
-// seller (minor units, scaled like the line's amount): set on lines priced
-// by a PriceFunc that names a Cost, so a reseller's share of a line is its
-// net amount less its cost.
-const LineCost = "cost"
-
-// LineUpstream is the invoice line meta key holding what a line costs the
-// seller's own supplier (a reseller's distributor buys at it), scaled like
-// LineCost.
-const LineUpstream = "upstream_cost"
-
-// LineCosts are the LineCost and LineUpstream of an amount.
-type LineCosts struct {
-	Cost     int64 `json:"cost,omitempty"`
-	Upstream int64 `json:"upstream,omitempty"`
-}
-
 // costsOf adds up the cost tags of lines.
 func costsOf(lines []invoice.Line) LineCosts {
 	var out LineCosts
@@ -55,28 +38,6 @@ func tagCosts(l invoice.Line, c LineCosts) invoice.Line {
 	}
 	return l
 }
-
-// PriceOverride is what a PriceFunc bills a subscription instead of its
-// price's list amounts. Amounts are per unit and period, minor units, in the
-// price's currency.
-type PriceOverride struct {
-	// Amount replaces the price's amount.
-	Amount int64
-	// SetupFee replaces the price's setup fee.
-	SetupFee int64
-	// Cost is what one unit costs the seller (tagged on lines as LineCost);
-	// 0 tags nothing.
-	Cost int64
-	// Upstream is what one unit costs the seller's supplier (tagged on
-	// lines as LineUpstream); 0 tags nothing.
-	Upstream int64
-	// Note is added to the invoice's notes ("Billed on behalf of Acme").
-	Note string
-}
-
-// PriceFunc decides what a subscription pays for a price for a period
-// starting at at. It returns false to bill the list price.
-type PriceFunc func(ctx context.Context, s *Subscription, p *Price, at time.Time) (PriceOverride, bool)
 
 // UsePricer bills subscriptions through fn (the partner module's resellers
 // who set their own prices). Gateway-run prices are never overridden.

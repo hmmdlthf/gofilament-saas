@@ -7,13 +7,6 @@ import (
 	"github.com/hmmdlthf/golaravel/pkg/invoice"
 )
 
-// Invoice line kinds, in Line.Meta["fee"]: partner commissions pay a setup
-// rate on setup lines and a monthly rate on the rest.
-const (
-	FeeSetup     = "setup"
-	FeeRecurring = "recurring"
-)
-
 // tagRecurring marks the lines that aren't tagged yet as recurring.
 func tagRecurring(lines []invoice.Line) []invoice.Line {
 	for i := range lines {

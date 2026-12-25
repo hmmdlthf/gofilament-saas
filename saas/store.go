@@ -47,13 +47,6 @@ type Store interface {
 	DueSubscriptions(ctx context.Context, now time.Time, limit int) ([]*Subscription, error)
 }
 
-// CustomerQuery filters Customers.
-type CustomerQuery struct {
-	Search  string
-	Page    int
-	PerPage int
-}
-
 // SubscriptionQuery filters Subscriptions.
 type SubscriptionQuery struct {
 	CustomerID string

@@ -19,6 +19,22 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 - `Billing.History` and `Billing.PlanCounts`, the numbers behind them.
 
 ### Changed
+- **Breaking for apps with partner programs:** agents, resellers, distributors and tree billing moved to
+  [gofilament-affiliates](https://github.com/hmmdlthf/gofilament-affiliates), and gofilament-saas now depends on it.
+  Tables, screen addresses, AI tool names, events and ledger accounts stay the same, so there is no data to migrate.
+  To upgrade:
+  - add `replace github.com/golaravel/gofilament-affiliates => github.com/hmmdlthf/gofilament-affiliates <version>`
+    to `go.mod`;
+  - import `gofilament-affiliates/partners` and `gofilament-affiliates/treebill` instead of `gofilament-saas/partners`
+    and `gofilament-saas/treebill`;
+  - take the partner screens and their AI tools from `gofilament-affiliates/partnerpanels` instead of `panels`:
+    `PartnersAdmin`, `Agent`, `Reseller`, `Distributor`, `CustomerPartner`, `DelegatedAccess`, `WhiteLabel`,
+    `TreeBilling`, `AgentTools`, `ResellerTools`, `ResellerDelegate`, `DistributorTools`, and the partner menus.
+    `CustomerPartner` takes `partnerpanels.CustomerOptions`.
+
+  Apps that only use billing change nothing but the `replace` line. `saas.Price`, `saas.Customer`,
+  `saas.Subscription` and the other types those programs share are now aliases of the types in
+  `gofilament-affiliates/billing`.
 - Partner panels group their side menu by topic (Customers or Resellers, Prices & invoices, Earnings, My program)
   instead of one "Partner program" group. An app that sets `AgentOptions.NavigationGroup` or its own
   `Panel.NavigationLayout` keeps its menu. `AgentMenu`, `ResellerMenu` and
