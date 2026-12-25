@@ -17,6 +17,16 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 - **Reseller brands** (`reseller-brands`): distributors set their resellers' brands for them, in the panel and through AI apps.
 - `partners.Options.NewCustomerAccess`: a reseller can work in the panel of a customer it creates, for some days, with
   one role. The customer sees it on *Your partner* and can end it.
+- The agent, reseller and distributor panels have a *Workflow* screen: the partner's work as blocks of tasks joined by
+  arrows, each opening its screen. `AgentMap`, `ResellerMap` and `DistributorMap` return the maps. Declare one with
+  blocks of your own added (`Panel.WorkflowMap`) before `Agent`, `Reseller` or `Distributor` and it is used instead.
+  Panels with `AgentOptions.NavigationGroup` don't get it.
+- **Payments customers report** (`saas.Options.Proofs`, golaravel's `pkg/invoice/proofs`): a bank transfer the customer
+  made, with the amount, the reference and photos or PDFs of the receipts, as many as an invoice needs. Staff get
+  *Payments to confirm*, with the number waiting in the menu, and a *Payments sent* tab on each invoice, with Confirm and
+  Reject. While a payment waits, *Record payment* and *Void* are away and the customer can't cancel the order. Credit
+  packs and one-time add-ons show *Payment being checked*. `Billing.Proofs`, `Billing.WaitingPayments`,
+  `panels.PaymentsResource`.
 - **One-time add-ons**: an add-on with a price paid once (`AddonPrice.Once`, "One-time price" on the platform). Customers
   buy it under Add-ons with an ordinary invoice, and own it as soon as that is paid: it stays through renewals, plan
   changes and new subscriptions. `Billing.BuyAddon`, `AddonOrder`, `CancelAddonOrder`, `Addon.OneTime` and
@@ -35,7 +45,7 @@ All notable changes to **gofilament-saas** are documented here. The format follo
   instead of one "Partner program" group. An app that sets `AgentOptions.NavigationGroup` or its own
   `Panel.NavigationLayout` keeps its menu. `AgentMenu`, `ResellerMenu` and
   `DistributorMenu` return the groups, to add your own to. Add `Panel.CollapsibleNavigationGroups()` for groups that open and close.
-- Requires gofilament newer than v1.95.0 (with `pkg/aicredits`) and golaravel newer than v1.45.0 (with `pkg/ai/credits`).
+- Requires gofilament newer than v1.95.0 (with `pkg/aicredits` and `MapScreen`) and golaravel newer than v1.45.0 (with `pkg/ai/credits`).
 
 ## [v0.18.0] - 2026-12-23
 

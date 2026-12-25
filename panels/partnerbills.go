@@ -573,6 +573,7 @@ func Distributor(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) D
 	gs, gp := gettingStarted(m, o)
 	p.Widgets(gs, gp, r.Stats, r.Progress)
 	partnerMenu(p, o, DistributorMenu()...)
+	partnerWorkflow(p, o, DistributorMap())
 	return r
 }
 

@@ -89,6 +89,7 @@ func Reseller(p *filament.Panel, m *partners.Manager, opts ...AgentOptions) Rese
 	gs, gp := gettingStarted(m, o)
 	p.Widgets(gs, gp, r.Stats, r.Progress)
 	partnerMenu(p, o, ResellerMenu()...)
+	partnerWorkflow(p, o, ResellerMap())
 	return r
 }
 
