@@ -56,7 +56,7 @@ type env struct {
 // TestSQLStore.
 var newStore = func(t *testing.T) partners.Store { return partners.NewMemoryStore() }
 
-func newEnv(t *testing.T, cfg partners.Config) *env {
+func newEnv(t *testing.T, cfg partners.Config, set ...func(*partners.Options)) *env {
 	t.Helper()
 	tt = t
 	ctx := context.Background()
@@ -80,7 +80,7 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := partners.New(partners.Options{Store: newStore(t), Config: cfg, Billing: b,
+	opts := partners.Options{Store: newStore(t), Config: cfg, Billing: b,
 		Ledger: ledger.New(ledger.Options{Now: clk.now}), Events: ev, BaseURL: "https://app.test", Now: clk.now,
 		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
 		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
@@ -103,7 +103,11 @@ func newEnv(t *testing.T, cfg partners.Config) *env {
 				return &invoice.Tax{Name: "VAT", Rate: 2000}
 			}
 			return nil
-		}})
+		}}
+	for _, fn := range set {
+		fn(&opts)
+	}
+	m, err := partners.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1005,8 +1009,8 @@ func TestResellerPlatformBills(t *testing.T) {
 }
 
 // partnerBillsEnv has reseller and distributor tiers and a $200 "team" price.
-func partnerBillsEnv(t *testing.T) (*env, *saas.Price) {
-	e := newEnv(t, partners.Config{Distributors: true, Resellers: true})
+func partnerBillsEnv(t *testing.T, set ...func(*partners.Options)) (*env, *saas.Price) {
+	e := newEnv(t, partners.Config{Distributors: true, Resellers: true}, set...)
 	ctx := context.Background()
 	must(e.m.SaveTier(ctx, &partners.Tier{Kind: partners.Reseller, Key: "registered", Name: "Registered", Rank: 1, Discount: 2000,
 		PaymentTermsDays: 15}))
@@ -1879,5 +1883,36 @@ func TestGopleskDomains(t *testing.T) {
 	}
 	if err := (partners.GopleskDomains{}).AddDomain(ctx, "x.test"); err == nil {
 		t.Fatal("unconfigured accepted")
+	}
+}
+
+func TestNewCustomerAccess(t *testing.T) {
+	if _, err := partners.New(partners.Options{Store: partners.NewMemoryStore(), AccessRoles: map[string]string{"support": "Support"},
+		NewCustomerAccess: &partners.NewCustomerAccess{Role: "root", Days: 14}}); !errors.Is(err, partners.ErrInvalid) {
+		t.Fatalf("a role that can't be delegated: %v", err)
+	}
+	e, _ := partnerBillsEnv(t, func(o *partners.Options) {
+		o.NewCustomerAccess = &partners.NewCustomerAccess{Role: "support", Days: 14}
+	})
+	ctx := context.Background()
+	r := e.activeReseller(t, "Alpha", "ops@alpha.test", partners.PartnerBills)
+	other := e.activeReseller(t, "Beta", "ops@beta.test", partners.PartnerBills)
+	c, _ := must2(e.m.CreateCustomer(ctx, r.ID, partners.NewCustomer{Name: "Cust One", Email: "boss@one.test"}))
+	gs, _, err := e.m.AccessGrants(ctx, partners.AccessQuery{TenantID: c.TenantID})
+	if err != nil || len(gs) != 1 || gs[0].PartnerID != r.ID || gs[0].Role != "support" || !gs[0].Live(e.clock.now()) ||
+		!gs[0].ExpiresAt.Equal(e.clock.now().AddDate(0, 0, 14)) {
+		t.Fatalf("access %+v %v", gs, err)
+	}
+	u := partners.Delegate{ID: "u7", Name: "Pat"}
+	if ds := must(e.m.Delegations(ctx, r.ID, u)); len(ds) != 1 || ds[0].TenantID != c.TenantID {
+		t.Fatalf("delegations %+v", ds)
+	}
+	if ds := must(e.m.Delegations(ctx, other.ID, u)); len(ds) != 0 {
+		t.Fatalf("another reseller's %+v", ds)
+	}
+	// the customer ends it
+	must(e.m.RevokeAccess(ctx, gs[0].ID, c.TenantID, "", "boss", ""))
+	if ds := must(e.m.Delegations(ctx, r.ID, u)); len(ds) != 0 {
+		t.Fatalf("after the customer ended it %+v", ds)
 	}
 }
