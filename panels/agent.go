@@ -29,7 +29,8 @@ type AgentOptions struct {
 	NavigationGroup string
 	// OpenCustomer builds the link that opens a customer's panel with a
 	// delegated access token (what DelegatedAccess returns). Without it
-	// resellers can ask for access but not open the panel.
+	// resellers can ask for access but not open the panel. "" for a token
+	// whose role has no panel to open.
 	OpenCustomer func(token string) string
 	// ShareMessage goes with a referral link when the agent shares it,
 	// e.g. "Try Acme free for 14 days".
