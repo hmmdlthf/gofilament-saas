@@ -5,6 +5,12 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Payments customers report** (`saas.Options.Proofs`, golaravel's `pkg/invoice/proofs`): a bank transfer the customer
+  made, with the amount, the reference and photos or PDFs of the receipts, as many as an invoice needs. Staff get
+  *Payments to confirm*, with the number waiting in the menu, and a *Payments sent* tab on each invoice, with Confirm and
+  Reject. While a payment waits, *Record payment* and *Void* are away and the customer can't cancel the order. Credit
+  packs and one-time add-ons show *Payment being checked*. `Billing.Proofs`, `Billing.WaitingPayments`,
+  `panels.PaymentsResource`.
 - **One-time add-ons**: an add-on with a price paid once (`AddonPrice.Once`, "One-time price" on the platform). Customers
   buy it under Add-ons with an ordinary invoice, and own it as soon as that is paid: it stays through renewals, plan
   changes and new subscriptions. `Billing.BuyAddon`, `AddonOrder`, `CancelAddonOrder`, `Addon.OneTime` and

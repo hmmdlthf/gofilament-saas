@@ -44,7 +44,9 @@ type AdminResources struct {
 	Customers     *filament.BaseResource[*CustomerRow]
 	Subscriptions *filament.BaseResource[*SubscriptionRow]
 	Invoices      *filament.BaseResource[*InvoiceRow]
-	Dashboard     *widgets.StatsOverviewWidget
+	// Payments is "Payments to confirm"; nil without saas.Options.Proofs.
+	Payments  *filament.BaseResource[*ProofRow]
+	Dashboard *widgets.StatsOverviewWidget
 }
 
 // Admin adds the billing screens to a central (super admin) panel.
@@ -52,6 +54,10 @@ func Admin(p *filament.Panel, b *saas.Billing) AdminResources {
 	r := AdminResources{Plans: PlansResource(b), Addons: AddonsResource(b), Prices: PricesResource(b), Customers: CustomersResource(b),
 		Subscriptions: SubscriptionsResource(b), Invoices: InvoicesResource(b, nil), Dashboard: DashboardWidget(b)}
 	p.Resource(r.Plans).Resource(r.Addons).Resource(r.Prices).Resource(r.Customers).Resource(r.Subscriptions).Resource(r.Invoices)
+	if b.Proofs() != nil {
+		r.Payments = PaymentsResource(b)
+		p.Resource(r.Payments)
+	}
 	p.Widgets(r.Dashboard)
 	return r
 }
@@ -1025,6 +1031,10 @@ type InvoiceRow struct {
 	Due          string `json:"due"`
 	ViewLink     string `json:"view_link"`
 	PayLink      string `json:"pay_link"`
+	// Waiting counts the payments the customer reported that staff have not
+	// decided yet; WaitingText is their sum.
+	Waiting     int    `json:"waiting"`
+	WaitingText string `json:"waiting_text"`
 }
 
 var invoiceStatusColors = map[string]string{"draft": "gray", "open": "warning", "paid": "success", "void": "gray", "uncollectible": "danger"}
@@ -1078,6 +1088,16 @@ func listInvoices(ctx context.Context, b *saas.Billing, tenant, subID string, pa
 	return rows, n, nil
 }
 
+// waitingColumns are the invoice columns, with what waits to be confirmed when
+// customers report payments.
+func waitingColumns(b *saas.Billing, t *tables.Table[*InvoiceRow]) *tables.Table[*InvoiceRow] {
+	invoiceColumns(t)
+	if b.Proofs() != nil {
+		t.Columns(append(t.GetColumns(), tables.TextColumn[*InvoiceRow]("waiting_text").Label("Waiting to be confirmed"))...)
+	}
+	return t
+}
+
 // InvoicesResource is the "Invoices" resource: every customer's, or one
 // tenant's when tenantOf is set (the customer billing screens).
 func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) string) *filament.BaseResource[*InvoiceRow] {
@@ -1094,6 +1114,13 @@ func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) stri
 		CanDelete(func(*filament.Context, *InvoiceRow) bool { return false }).
 		CanDeleteAny(func(*filament.Context) bool { return false })
 	staff := tenantOf == nil
+	if m := b.Proofs(); m != nil {
+		var may func(ctx context.Context) bool
+		if staff {
+			may = mayFor(res)
+		}
+		res.Relations(invoiceProofs(m, may))
+	}
 	res.Table(func(t *tables.Table[*InvoiceRow]) *tables.Table[*InvoiceRow] {
 		acts := []*tables.TableAction[*InvoiceRow]{
 			tables.ViewAction[*InvoiceRow](),
@@ -1107,7 +1134,10 @@ func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) stri
 		if staff {
 			acts = append(acts,
 				tables.Action[*InvoiceRow]("mark_paid").Label("Record payment").Icon("heroicon-check-circle").Color("success").
-					Visible(func(i *InvoiceRow) bool { return i.Status == invoice.Open || i.Status == invoice.Uncollectible }).
+					Visible(func(i *InvoiceRow) bool {
+						// a reported payment is confirmed, not typed in again
+						return (i.Status == invoice.Open || i.Status == invoice.Uncollectible) && i.Waiting == 0
+					}).
 					ModalHeading("Record a payment received outside the gateway").
 					Form(func(f *forms.Form) *forms.Form {
 						return f.Schema(
@@ -1129,7 +1159,7 @@ func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) stri
 						return plainErr(err)
 					}).SuccessMessage("Payment recorded"),
 				tables.Action[*InvoiceRow]("void").Label("Void").Icon("heroicon-no-symbol").Color("danger").
-					Visible(func(i *InvoiceRow) bool { return i.Status == invoice.Open && i.AmountPaid == 0 }).
+					Visible(func(i *InvoiceRow) bool { return i.Status == invoice.Open && i.AmountPaid == 0 && i.Waiting == 0 }).
 					Form(func(f *forms.Form) *forms.Form { return f.Schema(forms.Textarea("reason").Label("Why").Required()) }).
 					Handle(func(ctx context.Context, i *InvoiceRow, data map[string]any) error {
 						_, err := b.Invoices().Void(saas.InvoiceContext(ctx), i.ID, str(data["reason"])+" ("+actor(ctx)+")")
@@ -1148,7 +1178,7 @@ func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) stri
 					}).SuccessMessage("Credit note issued"),
 			)
 		}
-		return invoiceColumns(t).Filters(
+		return waitingColumns(b, t).Filters(
 			tables.SelectFilter("status").Label("Status").Options(invoiceStatusLabels),
 		).Actions(acts...)
 	})
@@ -1193,14 +1223,15 @@ func InvoicesResource(b *saas.Billing, tenantOf func(ctx *filament.Context) stri
 				rows = append(rows, invoiceRow(b, inv))
 			}
 		}
-		return rows, n, nil
+		return rows, n, markWaiting(ctx.GoContext(), b, rows...)
 	})
 	res.OnFind(func(ctx *filament.Context, id string) (*InvoiceRow, error) {
 		inv, err := b.Invoices().Invoice(saas.InvoiceContext(ctx.GoContext()), id)
 		if err != nil || (tenantOf != nil && inv.Customer.ID != tenantFilter(ctx)) {
 			return nil, fmt.Errorf("record not found")
 		}
-		return invoiceRow(b, inv), nil
+		row := invoiceRow(b, inv)
+		return row, markWaiting(ctx.GoContext(), b, row)
 	})
 	return res
 }
