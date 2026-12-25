@@ -72,8 +72,10 @@ func newEnv(t *testing.T, tenancy bool) *env {
 	e.m, err = partners.New(partners.Options{Store: partners.NewMemoryStore(), Billing: e.b, Events: ev, BaseURL: "https://app.test", Now: now,
 		Config: partners.Config{Agents: true, Resellers: true, Distributors: true},
 		Ledger: ledger.New(ledger.Options{Now: now}), LinkKey: []byte("l"),
-		ProvisionTenant:   func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
-		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) { return "c-" + c.Email, nil }})
+		ProvisionTenant: func(_ context.Context, p *partners.Partner) (string, error) { return "org-" + p.ID, nil },
+		ProvisionCustomer: func(_ context.Context, _ *partners.Partner, c partners.NewCustomer) (string, error) {
+			return "c-" + c.Email, nil
+		}})
 	check(err)
 	db, err := sql.Open("sqlite3", t.TempDir()+"/credits.db")
 	check(err)
