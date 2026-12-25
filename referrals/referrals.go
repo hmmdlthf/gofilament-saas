@@ -205,6 +205,8 @@ type Options struct {
 	// subscription's.
 	Currency func(ctx context.Context, account string) string
 	Now      func() time.Time
+	// Location is where dates are shown; default time.Local.
+	Location *time.Location
 	Log      *slog.Logger
 }
 
@@ -242,6 +244,14 @@ func New(o Options) (*Manager, error) {
 		o.Events.Listen(payment.EventUpdated, m.onPayment)
 	}
 	return m, nil
+}
+
+// Day writes the date of t where the customers are: "8 Jan 2027".
+func (m *Manager) Day(t time.Time) string {
+	if m.o.Location != nil {
+		return t.In(m.o.Location).Format("2 Jan 2006")
+	}
+	return t.Local().Format("2 Jan 2006")
 }
 
 // Kinds are the rewards on offer.

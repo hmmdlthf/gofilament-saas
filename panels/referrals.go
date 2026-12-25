@@ -25,7 +25,6 @@ const (
 	ReferSlug             = "refer"
 	ReferralsSlug         = "referrals"
 	ReferralSettingsSlug  = "referral-settings"
-	referralDay           = "2 Jan 2006"
 	referralSettingsID    = "settings"
 	referralWaitingFilter = "review"
 )
@@ -201,12 +200,12 @@ func (pg *ReferPage) State(ctx *filament.Context) (*ReferState, error) {
 // payments or what staff are checking.
 func (pg *ReferPage) entry(r *referrals.Referral) ReferEntry {
 	e := ReferEntry{Name: payment.Pick(r.FriendName, "A new "+pg.o.Newcomer), Reward: pg.m.Text(r.ReferrerReward),
-		Date: r.CreatedAt.Format(referralDay)}
+		Date: pg.m.Day(r.CreatedAt)}
 	switch {
 	case r.Status == referrals.Refused:
 		e.Status, e.Label, e.Detail, e.Reward = "ended", "Not rewarded", "This sign-up doesn't count for a reward.", ""
 	case r.Status == referrals.Rewarded && (r.ReferrerReward.Amount == 0 || !r.ReferrerReward.GivenAt.IsZero()):
-		e.Status, e.Label, e.Detail = "rewarded", "Reward given", "Given on "+r.RewardedAt.Format(referralDay)+"."
+		e.Status, e.Label, e.Detail = "rewarded", "Reward given", "Given on "+pg.m.Day(r.RewardedAt)+"."
 		if e.Reward == "" {
 			e.Label, e.Detail = "Done", "Became a customer."
 		}
@@ -216,7 +215,7 @@ func (pg *ReferPage) entry(r *referrals.Referral) ReferEntry {
 		e.Status, e.Label, e.Detail = "joined", "Signed up", "Your reward starts when they pay their first bill."
 	default:
 		e.Status, e.Label = "coming", "Reward coming"
-		e.Detail = "Comes on " + r.DueAt.Format(referralDay) + ", unless their payment is refunded."
+		e.Detail = "Comes on " + pg.m.Day(r.DueAt) + ", unless their payment is refunded."
 	}
 	return e
 }
@@ -276,19 +275,19 @@ func Referrals(p *filament.Panel, m *referrals.Manager, o ReferralsOptions) Refe
 func referralList(m *referrals.Manager, o ReferralsOptions) *filament.BaseResource[*ReferralRow] {
 	row := func(ctx context.Context, r *referrals.Referral) *ReferralRow {
 		out := &ReferralRow{Referral: r, StatusKey: string(r.Status), YouText: payment.Pick(m.Text(r.ReferrerReward), "–"),
-			FriendText: payment.Pick(m.Text(r.FriendReward), "–"), Signed: r.CreatedAt.Format(referralDay),
+			FriendText: payment.Pick(m.Text(r.FriendReward), "–"), Signed: m.Day(r.CreatedAt),
 			Note: payment.Pick(r.Review, r.LastError, r.Reason)}
 		if r.Review != "" {
 			out.StatusKey = "review"
 		}
 		if !r.PaidAt.IsZero() {
-			out.Paid = r.PaidAt.Format(referralDay)
+			out.Paid = m.Day(r.PaidAt)
 		}
 		switch {
 		case !r.ReferrerReward.GivenAt.IsZero():
-			out.Due = "Given " + r.ReferrerReward.GivenAt.Format(referralDay)
+			out.Due = "Given " + m.Day(r.ReferrerReward.GivenAt)
 		case r.Status == referrals.Coming:
-			out.Due = r.DueAt.Format(referralDay)
+			out.Due = m.Day(r.DueAt)
 		}
 		if mem, err := m.ByCode(ctx, r.Code); err == nil {
 			out.ReferrerActive = !mem.Blocked
@@ -353,14 +352,14 @@ func referralList(m *referrals.Manager, o ReferralsOptions) *filament.BaseResour
 					_, err := m.Refuse(ctx, r.ID, actor(ctx), str(data["reason"]))
 					return referralErr(err)
 				}).SuccessMessage("Refused"),
-			tables.Action[*ReferralRow]("block").Label("Stop this code").Icon("heroicon-no-symbol").
+			tables.Action[*ReferralRow]("block").Label("Stop this code").Icon("heroicon-lock-closed").
 				Visible(func(r *ReferralRow) bool { return r.ReferrerActive }).Authorize(may).
 				RequiresConfirmation().
 				ModalDescription("The customer who referred can't bring anybody else. Referrals it made go on.").
 				Handle(func(ctx context.Context, r *ReferralRow, _ map[string]any) error {
 					return referralErr(m.Block(ctx, r.Referrer, true))
 				}).SuccessMessage("The code is stopped"),
-			tables.Action[*ReferralRow]("unblock").Label("Allow this code").Icon("heroicon-arrow-path").
+			tables.Action[*ReferralRow]("unblock").Label("Allow this code").Icon("heroicon-lock-open").
 				Visible(func(r *ReferralRow) bool { return !r.ReferrerActive }).Authorize(may).
 				Handle(func(ctx context.Context, r *ReferralRow, _ map[string]any) error {
 					return referralErr(m.Block(ctx, r.Referrer, false))
