@@ -75,7 +75,8 @@ func (b *Billing) RetryNow(ctx context.Context, subID string) (*Subscription, er
 // Metrics are the numbers on the super admin dashboard.
 type Metrics struct {
 	// MRR is monthly recurring revenue per currency: active and past-due
-	// subscriptions, yearly prices divided by 12.
+	// subscriptions, yearly prices divided by 12, at the offer price while
+	// one runs.
 	MRR      map[string]int64 `json:"mrr"`
 	ByStatus map[Status]int   `json:"by_status"`
 	// Churned counts subscriptions that ended or were canceled in the last
@@ -116,7 +117,7 @@ func (b *Billing) Metrics(ctx context.Context) (*Metrics, error) {
 		if p.Interval == Yearly {
 			months *= 12
 		}
-		m.MRR[p.Currency] += totalOf(p, s.Quantity)/months + b.addonMRR(ctx, s, p)
+		m.MRR[p.Currency] += (totalOf(p, s.Quantity)-b.offerOff(ctx, s, p))/months + b.addonMRR(ctx, s, p)
 	}
 	return m, nil
 }

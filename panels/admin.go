@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/golaravel/gofilament-saas/saas"
 	"github.com/golaravel/gofilament/pkg/filament"
@@ -41,6 +42,7 @@ type AdminResources struct {
 	Plans  *filament.BaseResource[*PlanRow]
 	Addons *filament.BaseResource[*AddonRow]
 	Prices *filament.BaseResource[*PriceRow]
+	Offers *filament.BaseResource[*OfferRow]
 	// Customers and Subscriptions are nil with AdminOptions.OnTenant.
 	Customers     *filament.BaseResource[*CustomerRow]
 	Subscriptions *filament.BaseResource[*SubscriptionRow]
@@ -56,6 +58,12 @@ type AdminOptions struct {
 	// (AdminResources.Customers and Subscriptions are nil), for an app that
 	// shows them on its own tenant screen with TenantTabs.
 	OnTenant bool
+	// Location is the time zone offers' opening and closing times are shown
+	// in, and web forms are read in; default UTC.
+	Location *time.Location
+	// OfferLink is the link that signs someone up on an offer, for staff to
+	// share; nil shows none.
+	OfferLink func(o *saas.Offer) string
 }
 
 // Admin adds the billing screens to a central (super admin) panel.
@@ -64,9 +72,9 @@ func Admin(p *filament.Panel, b *saas.Billing, opts ...AdminOptions) AdminResour
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	r := AdminResources{Plans: PlansResource(b), Addons: AddonsResource(b), Prices: PricesResource(b),
+	r := AdminResources{Plans: PlansResource(b), Addons: AddonsResource(b), Prices: PricesResource(b), Offers: OffersResource(b, o),
 		Invoices: InvoicesResource(b, nil), Dashboard: DashboardWidget(b)}
-	p.Resource(r.Plans).Resource(r.Addons).Resource(r.Prices)
+	p.Resource(r.Plans).Resource(r.Addons).Resource(r.Prices).Resource(r.Offers)
 	if !o.OnTenant {
 		r.Customers, r.Subscriptions = CustomersResource(b), SubscriptionsResource(b)
 		p.Resource(r.Customers).Resource(r.Subscriptions)
@@ -101,7 +109,7 @@ func str(v any) string {
 
 func fieldErr(field string, err error) error {
 	msg := err.Error()
-	for _, p := range []string{"saas: invalid: ", "saas: ", "payment: ", "invoice: "} {
+	for _, p := range []string{"saas: invalid: ", "saas: offer: ", "saas: ", "payment: ", "invoice: "} {
 		msg = strings.TrimPrefix(msg, p)
 	}
 	return &forms.ValidationError{Errors: map[string]string{field: msg}}
@@ -112,7 +120,7 @@ func plainErr(err error) error {
 		return nil
 	}
 	msg := err.Error()
-	for _, p := range []string{"saas: not allowed in this status: ", "saas: invalid: ", "saas: ", "payment: ", "invoice: "} {
+	for _, p := range []string{"saas: not allowed in this status: ", "saas: invalid: ", "saas: offer: ", "saas: ", "payment: ", "invoice: "} {
 		msg = strings.TrimPrefix(msg, p)
 	}
 	return errors.New(msg)
@@ -754,6 +762,7 @@ type SubscriptionRow struct {
 	PlanName     string `json:"plan_name"`
 	AddonsText   string `json:"addons_text"`
 	PriceText    string `json:"price_text"`
+	HasOffer     bool   `json:"has_offer"`
 	PeriodText   string `json:"period_text"`
 	Renews       string `json:"renews"`
 	PendingText  string `json:"pending_text"`
@@ -792,7 +801,7 @@ func subscriptionRow(ctx context.Context, b *saas.Billing, s *saas.Subscription)
 		row.AddonsText = strings.Join(names, ", ")
 	}
 	if pr, err := b.Price(ctx, s.PriceID); err == nil {
-		row.PriceText = pr.Label()
+		row.PriceText, row.HasOffer = priceText(ctx, b, s, pr)
 		if pr.PerSeat {
 			row.PriceText += fmt.Sprintf(" × %d", s.Quantity)
 		}
@@ -1044,6 +1053,7 @@ func subscriptionActions(b *saas.Billing, customer bool) []*tables.TableAction[*
 				_, err := b.RetryNow(ctx, s.ID)
 				return plainErr(err)
 			}).SuccessMessage("Charged again"))
+		acts = append(acts, offerSubscriptionActions(b)...)
 	}
 	return acts
 }

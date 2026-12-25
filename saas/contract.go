@@ -27,6 +27,8 @@ type (
 	CustomerQuery = billing.CustomerQuery
 	// Subscription is a customer's subscription to a plan's price.
 	Subscription = billing.Subscription
+	// SubscriptionOffer is an offer as a subscription holds it.
+	SubscriptionOffer = billing.SubscriptionOffer
 	// Status is where a subscription stands.
 	Status = billing.Status
 	// SubscribeRequest is what Subscribe takes.
