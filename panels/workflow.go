@@ -95,6 +95,7 @@ func DistributorMap() *filament.WorkflowMap {
 		Task(filament.MapScreen("partner-price-lists", "resellers").Label("Price lists").LeadsTo("my-resellers")).
 		Task(filament.MapScreen("my-resellers", "resellers").Label("My resellers").LeadsTo("reseller-statements", "partner-commissions")).
 		Task(filament.MapScreen("reseller-statements", "resellers").Label("Reseller statements").Icon("receipt")).
+		Task(filament.MapScreen("reseller-brands", "resellers").Label("Reseller brands").Icon("color-swatch")).
 		Task(filament.MapScreen("partner-commissions", "earnings").Label("Commissions").Cell(1, 0).LeadsTo("partner-payouts")).
 		Task(filament.MapScreen("partner-payouts", "earnings").Label("Payouts").Cell(2, 0)).
 		Task(filament.MapScreen("partner-payout-account", "earnings").Label("Where I'm paid").Cell(2, 1).Feeds("partner-payouts")).
