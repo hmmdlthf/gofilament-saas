@@ -154,7 +154,7 @@ type CustomerAddonRow struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	PriceText   string `json:"price_text"`
-	Status      string `json:"status"` // "included", "active", "owned", "to_pay", "available"
+	Status      string `json:"status"` // "included", "active", "owned", "to_pay", "confirming", "available"
 	SubID       string `json:"-"`
 	CanToggle   bool   `json:"-"`
 	CanBuy      bool   `json:"-"` // a one-time add-on
@@ -171,8 +171,8 @@ func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Ba
 		CanDelete(func(*filament.Context, *CustomerAddonRow) bool { return false }).
 		CanDeleteAny(func(*filament.Context) bool { return false })
 
-	statusLabels := map[string]string{"included": "Included in plan", "active": "Active", "owned": "Yours to keep", "to_pay": "To pay", "available": "Available"}
-	statusColors := map[string]string{"included": "success", "active": "primary", "owned": "success", "to_pay": "warning", "available": "gray"}
+	statusLabels := map[string]string{"included": "Included in plan", "active": "Active", "owned": "Yours to keep", "to_pay": "To pay", "confirming": "Payment being checked", "available": "Available"}
+	statusColors := map[string]string{"included": "success", "active": "primary", "owned": "success", "to_pay": "warning", "confirming": "info", "available": "gray"}
 
 	res.Table(func(t *tables.Table[*CustomerAddonRow]) *tables.Table[*CustomerAddonRow] {
 		return t.Columns(
@@ -295,6 +295,11 @@ func addonChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Ba
 					}
 					if inv != nil {
 						row.Status, row.PayURL = "to_pay", b.PayLink(inv.ID)
+						if w, err := b.WaitingPayments(goCtx, inv.ID); err != nil {
+							return nil, err
+						} else if w[inv.ID].Count > 0 {
+							row.Status = "confirming"
+						}
 					}
 				}
 			}
