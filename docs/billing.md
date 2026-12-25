@@ -132,6 +132,10 @@ billing.ChangePlan(ctx, sub.ID, saas.ChangeRequest{PriceID: basic.ID, AtPeriodEn
 - **Downgrades** wait for the next renewal unless `AtPeriodEnd` is false. Then the difference becomes **credit** (`Customer.Credit`) that comes off the next invoices. On priced lines
   (`UsePricer`) the credit keeps its cost (`Customer.CreditCosts`), and the credit line on the next invoice carries
   it (`LineCost`, `LineUpstream`).
+- **Money off for another reason** (a gift, a reward): `Billing.AddCredit(ctx, tenant, "LKR", 150000, "gift:42", "note")`.
+  The key makes it safe to repeat. Credit comes off subscription invoices as *Account credit*; voiding an invoice gives
+  it back. Subscriptions a gateway runs are charged in full, so their credit waits. Don't give it to customers a partner
+  bills or prices: it would come out of the partner's margin.
 - **A change of interval** (monthly to yearly) credits the unused time and starts a new period now.
 - **Trialing** subscriptions just switch.
 

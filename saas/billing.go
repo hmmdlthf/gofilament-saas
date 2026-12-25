@@ -672,8 +672,9 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 	if err != nil {
 		return nil, err
 	}
-	// the customer's credit (from downgrades) comes off first
-	if credit := c.Credit[s.Currency]; credit > 0 && draft.Total > 0 {
+	// the customer's credit (from downgrades, or given with AddCredit) comes off
+	// first, except where the gateway has charged the full price already
+	if credit := c.Credit[s.Currency]; credit > 0 && draft.Total > 0 && s.Collection != CollectGateway {
 		use := min(credit, draft.Total)
 		var costs LineCosts
 		if _, err := b.UpdateCustomer(ctx, c.ID, func(c *Customer) error {
@@ -697,8 +698,7 @@ func (b *Billing) issue(ctx context.Context, s *Subscription, c *Customer, ref s
 		}
 		if use > 0 {
 			if draft, err = b.invoices.UpdateDraft(ictx(ctx), draft.ID, func(inv *invoice.Invoice) error {
-				inv.Lines = append(inv.Lines, tagCosts(invoice.Line{Description: "Credit from earlier plan changes", Amount: -use},
-					LineCosts{Cost: -costs.Cost, Upstream: -costs.Upstream}))
+				inv.Lines = append(inv.Lines, creditLine(c, use, costs))
 				return nil
 			}); err != nil {
 				return nil, err
