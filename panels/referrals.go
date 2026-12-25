@@ -216,7 +216,7 @@ func (pg *ReferPage) entry(r *referrals.Referral) ReferEntry {
 		e.Status, e.Label, e.Detail = "joined", "Signed up", "Your reward starts when they pay their first bill."
 	default:
 		e.Status, e.Label = "coming", "Reward coming"
-		e.Detail = "Comes on " + r.DueAt.Format(referralDay) + ", if they stay."
+		e.Detail = "Comes on " + r.DueAt.Format(referralDay) + ", unless their payment is refunded."
 	}
 	return e
 }
