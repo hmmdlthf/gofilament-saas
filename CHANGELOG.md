@@ -5,6 +5,7 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Wallet money in the platform's books**: `saasbooks.Options.Wallets` records what customers paid through your gateway for others (golaravel's `pkg/wallet`), its payouts, refunds and corrections. It shows as a debt to the shops; only a fee you keep is income. Test money stays out.
 - **A tenant's billing on the app's own tenant screen**: `panels.TenantTabs` gives its Subscription, Invoices and Billing
   contact tabs, with every action of the separate screens, and `panels.TenantPlan` its plan for a column of the list.
   `AdminOptions{OnTenant: true}` leaves out the Customers and Subscriptions screens they replace.
