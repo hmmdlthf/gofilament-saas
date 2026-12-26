@@ -58,6 +58,14 @@ func (b *Billing) priced(ctx context.Context, s *Subscription, p *Price, at time
 	return &c, o, true
 }
 
+// PriceFor is p as s pays it for a period starting at at: a copy with the
+// amounts its partner set, or p itself. An offer s holds is not in it
+// (OfferPrice).
+func (b *Billing) PriceFor(ctx context.Context, s *Subscription, p *Price, at time.Time) *Price {
+	p, _, _ = b.priced(ctx, s, p, at)
+	return p
+}
+
 // priceNote is the override note of s's current price, for its invoices.
 func (b *Billing) priceNote(ctx context.Context, s *Subscription) string {
 	if b.pricer == nil {

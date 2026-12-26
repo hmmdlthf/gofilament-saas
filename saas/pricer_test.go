@@ -78,6 +78,13 @@ func TestPricerOverridesInvoices(t *testing.T) {
 		t.Fatalf("same setup fee charged again: %d", fee)
 	}
 
+	if p := e.b.PriceFor(ctx, s, std, s.CurrentPeriodStart); p.Amount != 3000 || std.Amount != 1000 {
+		t.Fatalf("priced %d, the price itself %d", p.Amount, std.Amount)
+	}
+	if m, err := e.b.Metrics(ctx); err != nil || m.MRR[pro.Currency] != 6000 {
+		t.Fatalf("MRR %v %v", m, err)
+	}
+
 	// a subscription the pricer declines pays the list price, untagged
 	other, err := e.b.Subscribe(ctx, e.customer(t, "b").ID, saas.SubscribeRequest{PriceID: std.ID})
 	if err != nil {

@@ -513,7 +513,7 @@ func (b *Billing) OfferPrice(ctx context.Context, s *Subscription) (amount int64
 		return 0, time.Time{}, nil, false
 	}
 	amount, ok = b.offerFor(ctx, s, p, at)
-	return amount, s.Offer.Until, p, ok
+	return amount, s.Offer.Until, b.PriceFor(ctx, s, p, s.Offer.Until), ok
 }
 
 // offerNotices fires EventOfferEnding for the offer prices about to end. It

@@ -413,9 +413,12 @@ func planChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Bas
 	})
 	list := func(ctx *filament.Context) []*PlanChoiceRow {
 		gctx := ctx.GoContext()
-		current := ""
-		if s, err := b.LiveSubscription(gctx, o.TenantOf(ctx)); err == nil {
-			current = s.PriceID
+		now, current := time.Now(), ""
+		sub, err := b.LiveSubscription(gctx, o.TenantOf(ctx))
+		if err != nil { // what it would pay if it chose now
+			sub = &saas.Subscription{TenantID: o.TenantOf(ctx), CreatedAt: now}
+		} else {
+			current = sub.PriceID
 		}
 		plans, _ := b.Plans(gctx)
 		var rows []*PlanChoiceRow
@@ -428,6 +431,7 @@ func planChoices(b *saas.Billing, o CustomerOptions, group string) *filament.Bas
 				if pr.Archived {
 					continue
 				}
+				pr = b.PriceFor(gctx, sub, pr, now) // its partner may set the price
 				row := &PlanChoiceRow{ID: pr.ID, PlanName: pl.Name, Description: pl.Description, PriceText: pr.Label(), SetupText: pr.SetupLabel(),
 					FeatureList: planRow(gctx, b, pl).FeatureList, planID: pl.ID}
 				if pl.TrialDays > 0 && pr.Collection != saas.CollectGateway {

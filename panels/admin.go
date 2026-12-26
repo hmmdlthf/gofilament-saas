@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -816,7 +818,7 @@ func subscriptionRow(ctx context.Context, b *saas.Billing, s *saas.Subscription)
 			if p, err := b.Plan(ctx, pr.PlanID); err == nil {
 				name = p.Name + " · "
 			}
-			row.PendingText = "Changes to " + name + pr.Label()
+			row.PendingText = "Changes to " + name + b.PriceFor(ctx, s, pr, s.CurrentPeriodEnd).Label()
 			if s.PendingPaymentSubID != "" {
 				row.PendingText += " once the new checkout is finished"
 			} else {
@@ -1080,7 +1082,22 @@ var invoiceStatusColors = map[string]string{"draft": "gray", "open": "warning", 
 
 var invoiceStatusLabels = map[string]string{"draft": "Draft", "open": "Open", "paid": "Paid", "void": "Void", "uncollectible": "Uncollectible"}
 
+// withoutCosts is a copy of inv without what the platform keeps of its lines
+// at a partner's prices: a row reaches the customer's browser whole.
+func withoutCosts(inv *invoice.Invoice) *invoice.Invoice {
+	c := *inv
+	c.Lines = slices.Clone(inv.Lines)
+	for i := range c.Lines {
+		m := maps.Clone(c.Lines[i].Meta)
+		delete(m, saas.LineCost)
+		delete(m, saas.LineUpstream)
+		c.Lines[i].Meta = m
+	}
+	return &c
+}
+
 func invoiceRow(b *saas.Billing, inv *invoice.Invoice) *InvoiceRow {
+	inv = withoutCosts(inv)
 	row := &InvoiceRow{Invoice: inv, CustomerName: inv.Customer.Name, TotalText: payment.FormatMoney(inv.Total, inv.Currency),
 		DueText: payment.FormatMoney(inv.AmountDue, inv.Currency), ViewLink: b.InvoiceLink(inv.ID)}
 	if !inv.IssuedAt.IsZero() {
