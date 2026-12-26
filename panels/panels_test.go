@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golaravel/gofilament-saas/panels"
 	"github.com/golaravel/gofilament-saas/saas"
@@ -251,5 +252,44 @@ func TestTogglesFromWebForms(t *testing.T) {
 		if !p.Public {
 			t.Errorf("plan %s isn't public", p.Key)
 		}
+	}
+}
+
+// A shop whose partner sets its price sees that price everywhere, and never
+// what the platform keeps of it.
+func TestCustomerScreensAtAPartnersPrice(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	pro, _ := a.b.SavePlan(ctx, &saas.Plan{Key: "pro", Name: "Pro", Public: true})
+	price, _ := a.b.CreatePrice(ctx, saas.Price{PlanID: pro.ID, Currency: "USD", Amount: 2500})
+	a.b.UsePricer(func(_ context.Context, s *saas.Subscription, p *saas.Price, _ time.Time) (saas.PriceOverride, bool) {
+		return saas.PriceOverride{Amount: 10000, Cost: 2000, Note: "Price agreed with your partner."}, s.TenantID == "acme"
+	})
+	if _, plans := a.call(t, "app", "acme", "GET", "billing-plans", nil); !strings.Contains(plans, "100.00") || strings.Contains(plans, "25.00") {
+		t.Fatalf("plans: %s", plans)
+	}
+	if _, plans := a.call(t, "app", "globex", "GET", "billing-plans", nil); !strings.Contains(plans, "25.00") {
+		t.Fatalf("another shop's plans: %s", plans)
+	}
+	c, err := a.b.EnsureCustomer(ctx, saas.Customer{TenantID: "acme", Name: "Acme", Email: "a@acme.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.b.Subscribe(ctx, c.ID, saas.SubscribeRequest{PriceID: price.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, mine := a.call(t, "app", "acme", "GET", "billing", nil); !strings.Contains(mine, "100.00") || strings.Contains(mine, "25.00") {
+		t.Fatalf("subscription: %s", mine)
+	}
+	for _, path := range []string{"billing-invoices", "billing-invoices/" + s.LatestInvoiceID} {
+		if code, out := a.call(t, "app", "acme", "GET", path, nil); code != 200 || !strings.Contains(out, "100.00") || strings.Contains(out, saas.LineCost) {
+			t.Fatalf("%s: %d %s", path, code, out)
+		}
+	}
+	// the tag itself stays on the invoice
+	inv, _ := a.b.Invoices().Invoice(saas.InvoiceContext(ctx), s.LatestInvoiceID)
+	if inv.Lines[0].Meta[saas.LineCost] != "2000" {
+		t.Fatalf("line %+v", inv.Lines[0])
 	}
 }

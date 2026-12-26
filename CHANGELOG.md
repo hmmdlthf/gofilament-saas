@@ -5,6 +5,9 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- `Billing.PriceFor(ctx, s, p, at)`: a price as one subscription pays it, with what its partner set. The plans and the
+  subscription a tenant sees, its next price after an offer, and MRR use it. Invoice screens no longer carry the cost
+  tags of the lines (`LineCost`, `LineUpstream`), which the tenant's browser received.
 - **Wallet money in the platform's books**: `saasbooks.Options.Wallets` records what customers paid through your gateway for others (golaravel's `pkg/wallet`), its payouts, refunds and corrections. It shows as a debt to the shops; only a fee you keep is income. Test money stays out.
 - **Referrals** (`referrals`, [docs/referrals.md](docs/referrals.md)): customers share a link or a code, the new customer
   gets a welcome reward, and the one who referred it gets one after the newcomer has paid and some days have passed.

@@ -404,9 +404,9 @@ func offerSubscriptionActions(b *saas.Billing) []*tables.TableAction[*Subscripti
 // priceText is what a subscription pays: its price, or the offer price with
 // when it goes back to normal.
 func priceText(ctx context.Context, b *saas.Billing, s *saas.Subscription, pr *saas.Price) (string, bool) {
-	amount, until, _, ok := b.OfferPrice(ctx, s)
+	amount, until, then, ok := b.OfferPrice(ctx, s)
 	if !ok {
-		return pr.Label(), false
+		return b.PriceFor(ctx, s, pr, s.CurrentPeriodStart).Label(), false
 	}
 	lower := *pr
 	lower.Amount = amount
@@ -415,5 +415,5 @@ func priceText(ctx context.Context, b *saas.Billing, s *saas.Subscription, pr *s
 			s.Offer.From.Format(timeLayout), until.Format(timeLayout), s.Offer.Name), true
 	}
 	return fmt.Sprintf("%s until %s, then %s (%s)", lower.Label(), until.Format(timeLayout),
-		payment.FormatMoney(pr.Amount, pr.Currency), s.Offer.Name), true
+		payment.FormatMoney(then.Amount, pr.Currency), s.Offer.Name), true
 }
