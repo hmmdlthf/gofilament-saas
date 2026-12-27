@@ -8,7 +8,7 @@ require (
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golaravel/gofilament v1.95.0
 	github.com/golaravel/gofilament-affiliates v0.7.0
-	github.com/hmmdlthf/golaravel v1.45.1-0.20261227011422-320a839c9ad9
+	github.com/hmmdlthf/golaravel v1.45.1-0.20261227063722-3cd60d2ad697
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mattn/go-sqlite3 v1.14.52
 )
@@ -48,4 +48,4 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 )
 
-replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.95.1-0.20261227013026-819162f10a31
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.95.1-0.20261227064545-a9f3ebb35dfa
