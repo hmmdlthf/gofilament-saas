@@ -5,6 +5,8 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Arabic** for the screens of plans, billing, offers and referrals. The words are in `words/`; a gofilament panel with `Locales("en", "ar")` uses them by
+  itself.
 - `Billing.PriceFor(ctx, s, p, at)`: a price as one subscription pays it, with what its partner set. The plans and the
   subscription a tenant sees, its next price after an offer, and MRR use it. Invoice screens no longer carry the cost
   tags of the lines (`LineCost`, `LineUpstream`), which the tenant's browser received.
