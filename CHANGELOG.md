@@ -5,6 +5,9 @@ All notable changes to **gofilament-saas** are documented here. The format follo
 ## [Unreleased]
 
 ### Added
+- **Business details**: a screen where staff fill in the registered name, number, address, tax number and email of the
+  business that runs the platform. `Billing.Business` and `SaveBusiness` read and keep them on the invoice issuer, so new
+  invoices carry them, and an app can use them in its agreements and legal pages.
 - **Arabic** for the screens of plans, billing, offers and referrals. The words are in `words/`; a gofilament panel with `Locales("en", "ar")` uses them by
   itself.
 - `Billing.PriceFor(ctx, s, p, at)`: a price as one subscription pays it, with what its partner set. The plans and the
