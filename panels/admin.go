@@ -50,7 +50,9 @@ type AdminResources struct {
 	Subscriptions *filament.BaseResource[*SubscriptionRow]
 	Invoices      *filament.BaseResource[*InvoiceRow]
 	// Payments is "Payments to confirm"; nil without saas.Options.Proofs.
-	Payments  *filament.BaseResource[*ProofRow]
+	Payments *filament.BaseResource[*ProofRow]
+	// Business is who runs the platform: registered name, number, address.
+	Business  *filament.BaseResource[*BusinessRow]
 	Dashboard *widgets.StatsOverviewWidget
 }
 
@@ -75,7 +77,7 @@ func Admin(p *filament.Panel, b *saas.Billing, opts ...AdminOptions) AdminResour
 		o = opts[0]
 	}
 	r := AdminResources{Plans: PlansResource(b), Addons: AddonsResource(b), Prices: PricesResource(b), Offers: OffersResource(b, o),
-		Invoices: InvoicesResource(b, nil), Dashboard: DashboardWidget(b)}
+		Invoices: InvoicesResource(b, nil), Business: BusinessResource(b), Dashboard: DashboardWidget(b)}
 	p.Resource(r.Plans).Resource(r.Addons).Resource(r.Prices).Resource(r.Offers)
 	if !o.OnTenant {
 		r.Customers, r.Subscriptions = CustomersResource(b), SubscriptionsResource(b)
@@ -86,6 +88,7 @@ func Admin(p *filament.Panel, b *saas.Billing, opts ...AdminOptions) AdminResour
 		r.Payments = PaymentsResource(b)
 		p.Resource(r.Payments)
 	}
+	p.Resource(r.Business)
 	p.Widgets(r.Dashboard)
 	return r
 }
